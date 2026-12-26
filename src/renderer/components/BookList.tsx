@@ -1,6 +1,8 @@
 import React from 'react';
 import { Tablet } from 'lucide-react';
 import { NovelRecord } from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
+import { TranslationKey } from '../i18n/translations';
 import { getCoverTheme } from '../utils/coverRenderer';
 
 interface BookListProps {
@@ -12,12 +14,12 @@ interface BookListProps {
   onToggleCheck: (seriesCode: string) => void;
 }
 
-const STATUS_LABELS: Record<NovelRecord['readingStatus'], { label: string; cls: string }> = {
-  reading: { label: 'Reading', cls: 'badge-soft-indigo' },
-  unread: { label: 'Plan to Read', cls: 'badge-soft-neutral' },
-  completed: { label: 'Completed', cls: 'badge-soft-matcha' },
-  on_hold: { label: 'On Hold', cls: 'badge-soft-ochre' },
-  dropped: { label: 'Dropped', cls: 'badge-soft-vermilion' },
+const STATUS_META: Record<NovelRecord['readingStatus'], { key: TranslationKey; cls: string }> = {
+  reading: { key: 'status.reading', cls: 'badge-soft-indigo' },
+  unread: { key: 'status.unread', cls: 'badge-soft-neutral' },
+  completed: { key: 'status.completed', cls: 'badge-soft-matcha' },
+  on_hold: { key: 'status.on_hold', cls: 'badge-soft-ochre' },
+  dropped: { key: 'status.dropped', cls: 'badge-soft-vermilion' },
 };
 
 export const BookList: React.FC<BookListProps> = ({
@@ -28,17 +30,19 @@ export const BookList: React.FC<BookListProps> = ({
   onSelect,
   onToggleCheck,
 }) => {
+  const { t } = useI18n();
+
   return (
     <div className="book-table-wrap">
       <table className="book-table">
         <thead>
           <tr>
             <th style={{ width: 34 }} />
-            <th>Book</th>
-            <th>Status</th>
-            <th>Progress</th>
-            <th>Chapters</th>
-            <th>Kobo</th>
+            <th>{t('table.book')}</th>
+            <th>{t('table.status')}</th>
+            <th>{t('table.progress')}</th>
+            <th>{t('table.chapters')}</th>
+            <th>{t('table.kobo')}</th>
           </tr>
         </thead>
         <tbody>
@@ -46,7 +50,7 @@ export const BookList: React.FC<BookListProps> = ({
             const displayTitle = novel.customTitle || novel.title;
             const coverUrl = coverMap[novel.seriesCode];
             const theme = getCoverTheme(novel.coverPalette);
-            const st = STATUS_LABELS[novel.readingStatus];
+            const st = STATUS_META[novel.readingStatus];
             const newCh = Math.max(0, novel.totalRemoteChapters - novel.cachedChapters);
             const isSelected = selectedCode === novel.seriesCode;
 
@@ -61,7 +65,7 @@ export const BookList: React.FC<BookListProps> = ({
                     type="checkbox"
                     checked={checkedCodes.has(novel.seriesCode)}
                     onChange={() => onToggleCheck(novel.seriesCode)}
-                    aria-label={`Select ${displayTitle}`}
+                    aria-label={displayTitle}
                   />
                 </td>
                 <td>
@@ -101,11 +105,11 @@ export const BookList: React.FC<BookListProps> = ({
                   </div>
                 </td>
                 <td>
-                  <span className={`badge ${st.cls}`}>{st.label}</span>
+                  <span className={`badge ${st.cls}`}>{t(st.key)}</span>
                 </td>
                 <td style={{ minWidth: 130 }}>
                   <div className="progress-row" style={{ marginBottom: 4 }}>
-                    <span>Ch. {novel.currentChapter}</span>
+                    <span>{t('card.chapterShort', { current: novel.currentChapter })}</span>
                     <span>{novel.readingPercent}%</span>
                   </div>
                   <div className="progress-bar">
@@ -121,7 +125,7 @@ export const BookList: React.FC<BookListProps> = ({
                   </div>
                   {newCh > 0 && (
                     <span className="badge badge-soft-vermilion" style={{ marginTop: 2 }}>
-                      +{newCh} new
+                      {t('badge.newChapters', { count: newCh })}
                     </span>
                   )}
                 </td>
@@ -129,7 +133,7 @@ export const BookList: React.FC<BookListProps> = ({
                   {novel.koboSync?.filePath ? (
                     <span className="badge badge-soft-matcha">
                       <Tablet size={11} />
-                      {novel.koboSync.format.toUpperCase()} ({novel.koboSync.syncedChapters} ch)
+                      {novel.koboSync.format.toUpperCase()} ({novel.koboSync.syncedChapters})
                     </span>
                   ) : (
                     <span className="muted">—</span>

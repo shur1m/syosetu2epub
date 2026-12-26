@@ -5,6 +5,7 @@ import {
   ContinueDownloadRequest,
   CoverPalette,
   DesktopAPI,
+  DiscoverQuery,
   DownloadTaskProgress,
   ExportFormat,
   KoboDevice,
@@ -57,6 +58,10 @@ const api: DesktopAPI = {
   // Reader
   getChapterContent: (seriesCode: string, chapterIndex: number) =>
     ipcRenderer.invoke('reader:getChapter', seriesCode, chapterIndex),
+
+  // Discovery & Recommendations
+  discoverSearch: (query: DiscoverQuery) => ipcRenderer.invoke('discover:search', query),
+  getPersonalizedRecommendations: () => ipcRenderer.invoke('discover:recommendations'),
 
   // Kobo
   detectKoboDevices: () => ipcRenderer.invoke('kobo:detect'),

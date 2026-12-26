@@ -26,6 +26,7 @@ import {
   NovelRecord,
   ReadingStatus,
 } from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
 import { COVER_THEMES, getCoverTheme, renderCoverCanvasDataUrl } from '../utils/coverRenderer';
 
 interface BookDetailDrawerProps {
@@ -87,6 +88,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   onOpenReader,
   onDelete,
 }) => {
+  const { t } = useI18n();
   const [tab, setTab] = useState<DetailTab>('chapters');
   const [moreCount, setMoreCount] = useState<number>(10);
   const [rangeMin, setRangeMin] = useState<string>('1');
@@ -171,7 +173,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   };
 
   return (
-    <aside className="detail-drawer" aria-label="Book Inspector">
+    <aside className="detail-drawer" aria-label={displayTitle}>
       <div className="drawer-header">
         <span className="mono muted" style={{ fontSize: 12 }}>
           {novel.sourceSite}.syosetu.com/{novel.seriesCode}
@@ -180,7 +182,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
           <button
             type="button"
             className="icon-btn"
-            title="Open on Syosetu"
+            title={t('drawer.openSyosetu')}
             onClick={() => onOpenExternal(novel.url)}
           >
             <ExternalLink size={15} />
@@ -188,7 +190,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
           <button
             type="button"
             className="icon-btn"
-            title="Check for new chapters"
+            title={t('drawer.checkUpdates')}
             onClick={() => onCheckUpdates(novel.seriesCode)}
           >
             <RefreshCw size={15} />
@@ -197,7 +199,8 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
             type="button"
             id="btn-close-drawer"
             className="icon-btn"
-            title="Close inspector"
+            aria-label={t('drawer.close')}
+            title={t('drawer.close')}
             onClick={onClose}
           >
             <X size={16} />
@@ -206,7 +209,6 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
       </div>
 
       <div className="drawer-scroll">
-        {/* Hero: Cover + Title + Badges */}
         <div className="detail-hero">
           <div className="detail-cover-box">
             <div
@@ -218,7 +220,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
               onDragLeave={() => setIsDraggingCover(false)}
               onDrop={handleCoverDrop}
               onClick={() => onPickCover(novel.seriesCode)}
-              title="Click or drag & drop an image to set book cover"
+              title={t('drawer.setCover')}
             >
               {coverUrl ? (
                 <img className="book-cover-img" src={coverUrl} alt={displayTitle} />
@@ -231,7 +233,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                     padding: '12px 10px',
                   }}
                 >
-                  <div className="cover-kicker" style={{ color: theme.accent, fontSize: 7.5 }}>
+                  <div className="cover-kicker" style={{ color: theme.accent, fontSize: 7.5, marginTop: 4 }}>
                     SYOSETU
                   </div>
                   <div className="cover-title" style={{ fontSize: 11.5 }}>
@@ -244,8 +246,8 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
               )}
               <div className="detail-cover-overlay">
                 <ImageIcon size={18} />
-                <span>Set Cover</span>
-                <span style={{ fontSize: 10, opacity: 0.8 }}>Click or drop</span>
+                <span>{t('drawer.setCover')}</span>
+                <span style={{ fontSize: 10, opacity: 0.8 }}>{t('drawer.clickOrDrop')}</span>
               </div>
             </div>
 
@@ -254,18 +256,18 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 type="button"
                 className="btn btn-xs"
                 style={{ flex: 1, padding: '0 4px' }}
-                title="Set cover from image URL"
+                title={t('drawer.coverUrlTitle')}
                 onClick={() => setShowCoverUrlInput((v) => !v)}
               >
                 <LinkIcon size={11} />
-                URL
+                {t('drawer.url')}
               </button>
               {coverUrl && (
                 <button
                   type="button"
                   className="btn btn-xs btn-danger"
                   style={{ padding: '0 6px' }}
-                  title="Remove custom cover"
+                  title={t('drawer.removeCover')}
                   onClick={() => onRemoveCover(novel.seriesCode)}
                 >
                   <X size={11} />
@@ -280,37 +282,41 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
 
             <div className="detail-badges">
               <span className="badge badge-soft-neutral">
-                {novel.cachedChapters} / {novel.totalRemoteChapters} ch
+                {t('drawer.chaptersCount', {
+                  cached: novel.cachedChapters,
+                  total: novel.totalRemoteChapters,
+                })}
               </span>
               {novel.publicationStatus === 'completed' && (
-                <span className="badge badge-soft-matcha">Completed Series</span>
+                <span className="badge badge-soft-matcha">{t('pub.completed')}</span>
               )}
               {novel.publicationStatus === 'ongoing' && (
-                <span className="badge badge-soft-indigo">Ongoing</span>
+                <span className="badge badge-soft-indigo">{t('pub.ongoing')}</span>
               )}
               {newChapters > 0 && (
-                <span className="badge badge-soft-vermilion">+{newChapters} new</span>
+                <span className="badge badge-soft-vermilion">
+                  {t('badge.newChapters', { count: newChapters })}
+                </span>
               )}
             </div>
 
-            {/* Typographic Cover Generator Swatches */}
             <div style={{ marginTop: 'auto', paddingTop: 6 }}>
               <div
                 className="muted"
                 style={{ fontSize: 11, marginBottom: 5, display: 'flex', alignItems: 'center', gap: 4 }}
               >
                 <Sparkles size={11} />
-                <span>Generate Kobo cover:</span>
+                <span>{t('drawer.generateCover')}</span>
               </div>
               <div className="palette-row">
-                {COVER_THEMES.map((t) => (
+                {COVER_THEMES.map((th) => (
                   <button
-                    key={t.id}
+                    key={th.id}
                     type="button"
-                    className={`palette-swatch ${novel.coverPalette === t.id ? 'active' : ''}`}
-                    style={{ background: `linear-gradient(135deg, ${t.bgTop}, ${t.bgBottom})` }}
-                    title={`Generate ${t.label} JPEG cover`}
-                    onClick={() => handleGenerateCover(t.id)}
+                    className={`palette-swatch ${novel.coverPalette === th.id ? 'active' : ''}`}
+                    style={{ background: `linear-gradient(135deg, ${th.bgTop}, ${th.bgBottom})` }}
+                    title={th.label}
+                    onClick={() => handleGenerateCover(th.id)}
                   />
                 ))}
               </div>
@@ -320,7 +326,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
 
         {showCoverUrlInput && (
           <div className="section-card">
-            <div className="section-card-title">Set Cover from Image URL</div>
+            <div className="section-card-title">{t('drawer.coverUrlTitle')}</div>
             <div className="row-gap">
               <input
                 type="url"
@@ -339,7 +345,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   setShowCoverUrlInput(false);
                 }}
               >
-                Fetch
+                {t('drawer.fetch')}
               </button>
             </div>
           </div>
@@ -348,7 +354,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
         {/* Reading Progress Card */}
         <div className="section-card">
           <div className="section-card-title">
-            <span>Reading Progress</span>
+            <span>{t('drawer.readingProgress')}</span>
             <div className="row-gap" style={{ gap: 8 }}>
               {primaryKobo && primaryKobo.hasDatabase && (
                 <button
@@ -357,10 +363,9 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   className="btn btn-xs"
                   style={{ textTransform: 'none', letterSpacing: 0 }}
                   onClick={() => onSyncKoboProgress(primaryKobo.mountPath)}
-                  title={`Sync reading progress from ${primaryKobo.name}`}
                 >
                   <RefreshCw size={11} />
-                  Sync Kobo
+                  {t('drawer.syncKobo')}
                 </button>
               )}
               <span>{novel.readingPercent}%</span>
@@ -384,18 +389,17 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 onUpdateMeta(novel.seriesCode, { readingStatus: e.target.value as ReadingStatus })
               }
             >
-              <option value="unread">Plan to Read</option>
-              <option value="reading">Reading</option>
-              <option value="completed">Completed</option>
-              <option value="on_hold">On Hold</option>
-              <option value="dropped">Dropped</option>
+              <option value="unread">{t('status.unread')}</option>
+              <option value="reading">{t('status.reading')}</option>
+              <option value="completed">{t('status.completed')}</option>
+              <option value="on_hold">{t('status.on_hold')}</option>
+              <option value="dropped">{t('status.dropped')}</option>
             </select>
 
             <div className="progress-stepper">
               <button
                 type="button"
                 className="btn btn-xs"
-                title="Previous chapter"
                 disabled={novel.currentChapter <= 0}
                 onClick={() =>
                   onUpdateMeta(novel.seriesCode, {
@@ -415,13 +419,12 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   const val = Math.max(0, Math.min(totalDenom, parseInt(e.target.value, 10) || 0));
                   onUpdateMeta(novel.seriesCode, { currentChapter: val });
                 }}
-                aria-label="Current chapter"
+                aria-label={t('drawer.readingProgress')}
               />
               <button
                 type="button"
                 id="btn-step-chapter-up"
                 className="btn btn-xs"
-                title="Next chapter"
                 disabled={novel.currentChapter >= totalDenom}
                 onClick={() =>
                   onUpdateMeta(novel.seriesCode, {
@@ -442,7 +445,6 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   type="button"
                   className="icon-btn"
                   style={{ width: 24, height: 24 }}
-                  title={`Rate ${star} stars`}
                   onClick={() =>
                     onUpdateMeta(novel.seriesCode, {
                       rating: novel.rating === star ? undefined : star,
@@ -471,7 +473,9 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 }
               >
                 <BookOpen size={12} />
-                Read Ch. {Math.max(1, Math.min(novel.cachedChapters, novel.currentChapter || 1))}
+                {t('drawer.readChapter', {
+                  chapter: Math.max(1, Math.min(novel.cachedChapters, novel.currentChapter || 1)),
+                })}
               </button>
             )}
           </div>
@@ -480,12 +484,11 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
         {/* Download, Build & Kobo Actions */}
         <div className="section-card">
           <div className="section-card-title">
-            <span>Download &amp; Kobo Transfer</span>
+            <span>{t('drawer.downloadSection')}</span>
             <span className="mono">{novel.buildOptions.preferredFormat.toUpperCase()}</span>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {/* Continue Downloading */}
             <div className="row-gap">
               <button
                 type="button"
@@ -497,16 +500,16 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
               >
                 <Download size={14} />
                 {newChapters > 0
-                  ? `Download ${newChapters} New & Rebuild`
+                  ? t('drawer.downloadNew', { count: newChapters })
                   : novel.cachedChapters === 0
-                  ? 'Download All Chapters'
-                  : 'Check & Sync All Chapters'}
+                  ? t('drawer.downloadAll')
+                  : t('drawer.syncAll')}
               </button>
             </div>
 
             <div className="row-gap">
               <span className="muted" style={{ fontSize: 12 }}>
-                Next
+                {t('drawer.next')}
               </span>
               <input
                 type="number"
@@ -524,11 +527,10 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 disabled={isDownloading}
                 onClick={() => onContinueDownload(novel.seriesCode, 'more_n', { moreCount })}
               >
-                Continue +{moreCount} Ch.
+                {t('drawer.continueMore', { count: moreCount })}
               </button>
             </div>
 
-            {/* Kobo Send Button */}
             {primaryKobo ? (
               <button
                 type="button"
@@ -539,19 +541,18 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
               >
                 <Send size={14} />
                 {koboOutdated
-                  ? `Update on ${primaryKobo.name} (${novel.cachedChapters} ch)`
+                  ? t('drawer.updateOnKobo', { device: primaryKobo.name, count: novel.cachedChapters })
                   : novel.koboSync?.filePath
-                  ? `Resend to ${primaryKobo.name}`
-                  : `Send to ${primaryKobo.name}`}
+                  ? t('drawer.resendToKobo', { device: primaryKobo.name })
+                  : t('drawer.sendToKobo', { device: primaryKobo.name })}
               </button>
             ) : (
               <div className="muted" style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Tablet size={13} />
-                <span>Plug in Kobo via USB for one-click KEPUB transfer</span>
+                <span>{t('drawer.plugInKoboHint')}</span>
               </div>
             )}
 
-            {/* Rebuild / Export / Reveal */}
             <div className="row-gap">
               <button
                 type="button"
@@ -561,7 +562,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 onClick={() => onRebuild(novel.seriesCode, novel.buildOptions.preferredFormat)}
               >
                 <RefreshCw size={13} />
-                Rebuild
+                {t('drawer.rebuild')}
               </button>
               <button
                 type="button"
@@ -571,13 +572,13 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 onClick={() => onExportAs(novel.seriesCode, novel.buildOptions.preferredFormat)}
               >
                 <FileDown size={13} />
-                Export…
+                {t('drawer.export')}
               </button>
               {(novel.kepubPath || novel.epubPath) && (
                 <button
                   type="button"
                   className="btn btn-sm"
-                  title="Reveal built ebook in Finder / Explorer"
+                  title={t('drawer.revealFolder')}
                   onClick={() => onRevealFile((novel.kepubPath || novel.epubPath)!)}
                 >
                   <FolderOpen size={13} />
@@ -595,7 +596,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
             className={`tab-btn ${tab === 'chapters' ? 'active' : ''}`}
             onClick={() => setTab('chapters')}
           >
-            Chapters ({novel.chapters.length})
+            {t('drawer.tab.chapters', { count: novel.chapters.length })}
           </button>
           <button
             type="button"
@@ -603,7 +604,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
             className={`tab-btn ${tab === 'format' ? 'active' : ''}`}
             onClick={() => setTab('format')}
           >
-            EPUB / Kobo
+            {t('drawer.tab.format')}
           </button>
           <button
             type="button"
@@ -611,7 +612,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
             className={`tab-btn ${tab === 'details' ? 'active' : ''}`}
             onClick={() => setTab('details')}
           >
-            Details &amp; Notes
+            {t('drawer.tab.details')}
           </button>
         </div>
 
@@ -619,7 +620,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
           <div className="chapter-list">
             {novel.chapters.length === 0 ? (
               <div className="muted" style={{ padding: 12 }}>
-                No chapter index loaded yet. Click Refresh to fetch chapters from Syosetu.
+                {t('drawer.noChapters')}
               </div>
             ) : (
               novel.chapters.map((ch, idx) => {
@@ -639,7 +640,6 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                         <button
                           type="button"
                           className="btn btn-xs btn-ghost"
-                          title="Read chapter"
                           onClick={() => onOpenReader(novel.seriesCode, ch.index)}
                         >
                           <BookOpen size={12} />
@@ -648,7 +648,6 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                       <button
                         type="button"
                         className="btn btn-xs btn-ghost"
-                        title={`Mark read through chapter ${ch.index}`}
                         onClick={() => onUpdateMeta(novel.seriesCode, { currentChapter: ch.index })}
                       >
                         <CheckCircle2
@@ -667,7 +666,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
         {tab === 'format' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="field">
-              <label>Preferred Ebook Format</label>
+              <label>{t('drawer.formatLabel')}</label>
               <select
                 className="select-compact"
                 value={novel.buildOptions.preferredFormat}
@@ -675,13 +674,13 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   handleBuildOptionChange({ preferredFormat: e.target.value as ExportFormat })
                 }
               >
-                <option value="kepub">KEPUB (.kepub.epub) — Best for Kobo</option>
-                <option value="epub">Standard EPUB3 (.epub)</option>
+                <option value="kepub">{t('drawer.formatKepub')}</option>
+                <option value="epub">{t('drawer.formatEpub')}</option>
               </select>
             </div>
 
             <div className="field">
-              <label>Text Direction</label>
+              <label>{t('drawer.directionLabel')}</label>
               <select
                 className="select-compact"
                 value={novel.buildOptions.writingDirection}
@@ -691,13 +690,13 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   })
                 }
               >
-                <option value="vertical">Vertical Japanese (縦書き, RTL)</option>
-                <option value="horizontal">Horizontal (横書き, LTR)</option>
+                <option value="vertical">{t('drawer.directionVertical')}</option>
+                <option value="horizontal">{t('drawer.directionHorizontal')}</option>
               </select>
             </div>
 
             <div className="field">
-              <label>Blank Line Spacing</label>
+              <label>{t('drawer.spacingLabel')}</label>
               <select
                 className="select-compact"
                 value={novel.buildOptions.spacingMode}
@@ -707,16 +706,16 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   })
                 }
               >
-                <option value="smart">Smart (Collapse excessive blank lines)</option>
-                <option value="compact">Compact (Remove spacer breaks, -c)</option>
-                <option value="original">Original (Keep exact Syosetu spacing)</option>
+                <option value="smart">{t('drawer.spacingSmart')}</option>
+                <option value="compact">{t('drawer.spacingCompact')}</option>
+                <option value="original">{t('drawer.spacingOriginal')}</option>
               </select>
             </div>
 
             <label className="toggle-row">
               <span>
-                Auto Tate-chu-yoko (縦中横)
-                <small>Horizontalize 2-digit numbers &amp; !? in vertical text</small>
+                {t('drawer.tcyTitle')}
+                <small>{t('drawer.tcySub')}</small>
               </span>
               <input
                 type="checkbox"
@@ -727,8 +726,8 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
 
             <label className="toggle-row">
               <span>
-                Include Author Preface (前書き)
-                <small>Show chapter opening notes as styled aside</small>
+                {t('drawer.prefaceTitle')}
+                <small>{t('drawer.prefaceSub')}</small>
               </span>
               <input
                 type="checkbox"
@@ -739,8 +738,8 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
 
             <label className="toggle-row">
               <span>
-                Include Author Afterword (後書き)
-                <small>Show chapter closing notes as styled aside</small>
+                {t('drawer.afterwordTitle')}
+                <small>{t('drawer.afterwordSub')}</small>
               </span>
               <input
                 type="checkbox"
@@ -750,7 +749,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
             </label>
 
             <div className="section-card">
-              <div className="section-card-title">Export Specific Volume / Range</div>
+              <div className="section-card-title">{t('drawer.exportRangeTitle')}</div>
               <div className="row-gap">
                 <input
                   type="number"
@@ -759,9 +758,8 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   style={{ width: 84, padding: '6px 8px' }}
                   value={rangeMin}
                   onChange={(e) => setRangeMin(e.target.value)}
-                  aria-label="Min chapter"
                 />
-                <span className="muted">to</span>
+                <span className="muted">{t('drawer.to')}</span>
                 <input
                   type="number"
                   min={1}
@@ -769,7 +767,6 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   style={{ width: 84, padding: '6px 8px' }}
                   value={rangeMax}
                   onChange={(e) => setRangeMax(e.target.value)}
-                  aria-label="Max chapter"
                 />
                 <button
                   type="button"
@@ -780,7 +777,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                     onExportAs(novel.seriesCode, novel.buildOptions.preferredFormat, parsedRange())
                   }
                 >
-                  Export Range
+                  {t('drawer.exportRangeBtn')}
                 </button>
               </div>
             </div>
@@ -790,7 +787,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
         {tab === 'details' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="field">
-              <label>Custom Display Title (used for EPUB &amp; Kobo)</label>
+              <label>{t('drawer.customTitleLabel')}</label>
               <div className="row-gap">
                 <input
                   type="text"
@@ -808,13 +805,13 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                     })
                   }
                 >
-                  Save
+                  {t('drawer.save')}
                 </button>
               </div>
             </div>
 
             <div className="field">
-              <label>Shelves / Collections</label>
+              <label>{t('drawer.shelvesLabel')}</label>
               <div className="row-gap" style={{ flexWrap: 'wrap', marginBottom: 4 }}>
                 {novel.shelves.map((shelf) => (
                   <span key={shelf} className="badge badge-soft-indigo" style={{ gap: 5 }}>
@@ -838,7 +835,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 <input
                   type="text"
                   className="input"
-                  placeholder="Add shelf (e.g. Fantasy, Favorites)…"
+                  placeholder={t('drawer.addShelfPlaceholder')}
                   value={shelfDraft}
                   onChange={(e) => setShelfDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -846,14 +843,14 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   }}
                 />
                 <button type="button" className="btn btn-sm" onClick={handleAddShelf}>
-                  Add
+                  {t('drawer.add')}
                 </button>
               </div>
             </div>
 
             {novel.synopsis && (
               <div className="field">
-                <label>Synopsis</label>
+                <label>{t('drawer.synopsisLabel')}</label>
                 <div
                   style={{
                     fontSize: 12.5,
@@ -872,10 +869,10 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
             )}
 
             <div className="field">
-              <label>Personal Notes</label>
+              <label>{t('drawer.notesLabel')}</label>
               <textarea
                 className="textarea"
-                placeholder="Reading thoughts, arc reminders, Kobo bookmarks…"
+                placeholder={t('drawer.notesPlaceholder')}
                 value={notesDraft}
                 onChange={(e) => setNotesDraft(e.target.value)}
                 onBlur={() => {
@@ -894,32 +891,34 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                   onClick={() => setConfirmDelete(true)}
                 >
                   <Trash2 size={13} />
-                  Remove Book from Library
+                  {t('drawer.removeBook')}
                 </button>
               ) : (
                 <div className="section-card" style={{ borderColor: 'var(--accent-vermilion)' }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>Remove "{displayTitle}"?</div>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {t('drawer.confirmRemove', { title: displayTitle })}
+                  </div>
                   <div className="row-gap">
                     <button
                       type="button"
                       className="btn btn-xs btn-danger"
                       onClick={() => onDelete(novel.seriesCode, true)}
                     >
-                      Delete &amp; Clear Cache
+                      {t('drawer.deleteAndClear')}
                     </button>
                     <button
                       type="button"
                       className="btn btn-xs"
                       onClick={() => onDelete(novel.seriesCode, false)}
                     >
-                      Keep Files
+                      {t('drawer.keepFiles')}
                     </button>
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost"
                       onClick={() => setConfirmDelete(false)}
                     >
-                      Cancel
+                      {t('drawer.cancel')}
                     </button>
                   </div>
                 </div>

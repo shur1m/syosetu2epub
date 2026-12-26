@@ -1,6 +1,7 @@
 import React from 'react';
 import { Loader2, X } from 'lucide-react';
 import { DownloadTaskProgress } from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface ToastMessage {
   id: string;
@@ -22,6 +23,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
   onCancelDownload,
   onDismissToast,
 }) => {
+  const { t } = useI18n();
   if (activeDownloads.length === 0 && toasts.length === 0) return null;
 
   return (
@@ -50,7 +52,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
                 className="btn btn-xs btn-ghost"
                 onClick={() => onCancelDownload(dl.seriesCode)}
               >
-                Cancel
+                {t('toast.cancel')}
               </button>
             </div>
             <div className="muted" style={{ fontSize: 11.5 }}>

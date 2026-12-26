@@ -6,6 +6,7 @@ import {
   AppSettings,
   ContinueDownloadRequest,
   CoverPalette,
+  DiscoverQuery,
   ExportFormat,
   KoboDevice,
   NovelRecord,
@@ -16,12 +17,14 @@ import { buildEbook } from './services/epubBuilder';
 import { KoboService } from './services/koboService';
 import { LibraryStore } from './services/libraryStore';
 import { sanitizeFilename } from './services/paths';
+import { SyosetuDiscoveryService } from './services/syosetuDiscoveryService';
 
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore;
 let coverService: CoverService;
 let downloadManager: DownloadManager;
 let koboService: KoboService;
+let discoveryService: SyosetuDiscoveryService;
 let koboPollTimer: NodeJS.Timeout | null = null;
 let lastKoboSignature = '';
 
@@ -394,6 +397,12 @@ function registerIpcHandlers(): void {
     downloadManager.getChapterContent(seriesCode, chapterIndex)
   );
 
+  // Discovery & Recommendations
+  ipcMain.handle('discover:search', (_e, query: DiscoverQuery) => discoveryService.search(query));
+  ipcMain.handle('discover:recommendations', () =>
+    discoveryService.getPersonalizedRecommendations()
+  );
+
   // Kobo
   ipcMain.handle('kobo:detect', () => koboService.detectDevices());
   ipcMain.handle('kobo:books', (_e, mountPath: string) => koboService.readKoboBooks(mountPath));
@@ -478,6 +487,7 @@ app.whenReady().then(() => {
   coverService = new CoverService();
   downloadManager = new DownloadManager(store);
   koboService = new KoboService(store);
+  discoveryService = new SyosetuDiscoveryService(store);
 
   downloadManager.onProgress((progress) => {
     if (mainWindow && !mainWindow.isDestroyed()) {

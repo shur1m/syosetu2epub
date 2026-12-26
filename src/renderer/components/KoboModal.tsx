@@ -17,6 +17,7 @@ import {
   KoboDevice,
   NovelRecord,
 } from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
 
 interface KoboModalProps {
   devices: KoboDevice[];
@@ -48,6 +49,7 @@ export const KoboModal: React.FC<KoboModalProps> = ({
   onEject,
   onPickCustomMount,
 }) => {
+  const { t } = useI18n();
   const [selectedMount, setSelectedMount] = useState<string>(devices[0]?.mountPath || '');
   const [koboBooks, setKoboBooks] = useState<KoboBookEntry[]>([]);
   const [loadingBooks, setLoadingBooks] = useState(false);
@@ -116,7 +118,7 @@ export const KoboModal: React.FC<KoboModalProps> = ({
         <div className="modal-header">
           <h2>
             <Tablet size={18} />
-            Kobo USB Manager
+            {t('koboModal.title')}
           </h2>
           <div className="row-gap">
             <button
@@ -129,9 +131,14 @@ export const KoboModal: React.FC<KoboModalProps> = ({
               }}
             >
               <RefreshCw size={13} className={busyAction === 'rescan' ? 'spin' : ''} />
-              Rescan USB
+              {t('koboModal.rescan')}
             </button>
-            <button type="button" className="icon-btn" aria-label="Close Kobo Manager" onClick={onClose}>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={t('koboModal.done')}
+              onClick={onClose}
+            >
               <X size={16} />
             </button>
           </div>
@@ -143,25 +150,21 @@ export const KoboModal: React.FC<KoboModalProps> = ({
               <div className="empty-icon">
                 <Tablet size={26} />
               </div>
-              <h3>No Kobo eReader Detected</h3>
-              <p>
-                Connect your Kobo to your Mac or Windows PC with a USB data cable and tap{' '}
-                <strong>Connect</strong> on your Kobo screen. It will appear automatically.
-              </p>
+              <h3>{t('koboModal.noneTitle')}</h3>
+              <p>{t('koboModal.noneBody')}</p>
               <div className="row-gap">
                 <button type="button" className="btn btn-primary" onClick={onRescan}>
                   <RefreshCw size={14} />
-                  Scan Again
+                  {t('koboModal.scanAgain')}
                 </button>
                 <button type="button" className="btn" onClick={onPickCustomMount}>
                   <FolderOpen size={14} />
-                  Select Kobo Folder Manually
+                  {t('koboModal.selectManual')}
                 </button>
               </div>
             </div>
           ) : (
             <>
-              {/* Device Info Card */}
               <div className="section-card">
                 <div className="row-between">
                   <div className="row-gap">
@@ -170,7 +173,9 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                       <strong style={{ fontSize: 15 }}>{activeDevice.name}</strong>
                       <div className="muted" style={{ fontSize: 12 }}>
                         {activeDevice.mountPath}
-                        {activeDevice.firmwareVersion ? ` · Firmware ${activeDevice.firmwareVersion}` : ''}
+                        {activeDevice.firmwareVersion
+                          ? ` · ${t('koboModal.firmware', { version: activeDevice.firmwareVersion })}`
+                          : ''}
                       </div>
                     </div>
                   </div>
@@ -195,7 +200,7 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                         ) : (
                           <RefreshCw size={13} />
                         )}
-                        Sync Reading Progress
+                        {t('koboModal.syncProgress')}
                       </button>
                     )}
 
@@ -211,7 +216,7 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                       }}
                     >
                       <ArrowUpFromLine size={13} />
-                      Safely Eject
+                      {t('koboModal.safeEject')}
                     </button>
                   </div>
                 </div>
@@ -221,10 +226,13 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                     <div className="progress-row" style={{ marginBottom: 4 }}>
                       <span className="row-gap" style={{ gap: 5 }}>
                         <HardDrive size={12} />
-                        Storage ({usedPercent}% used)
+                        {t('koboModal.storageUsed', { percent: usedPercent })}
                       </span>
                       <span>
-                        {formatGb(activeDevice.freeBytes)} free of {formatGb(activeDevice.totalBytes)}
+                        {t('koboModal.storageFreeOf', {
+                          free: formatGb(activeDevice.freeBytes),
+                          total: formatGb(activeDevice.totalBytes),
+                        })}
                       </span>
                     </div>
                     <div className="progress-bar" style={{ height: 6 }}>
@@ -234,10 +242,9 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                 )}
               </div>
 
-              {/* Quick Send Section */}
               <div className="section-card">
                 <div className="row-between">
-                  <div className="section-card-title">Send Books to Kobo</div>
+                  <div className="section-card-title">{t('koboModal.sendSection')}</div>
                   <div className="row-gap">
                     <select
                       className="select-compact"
@@ -245,8 +252,8 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                       value={sendFormat}
                       onChange={(e) => setSendFormat(e.target.value as ExportFormat)}
                     >
-                      <option value="kepub">KEPUB (.kepub.epub) — Recommended</option>
-                      <option value="epub">Standard EPUB (.epub)</option>
+                      <option value="kepub">{t('drawer.formatKepub')}</option>
+                      <option value="epub">{t('drawer.formatEpub')}</option>
                     </select>
                     {outdatedOnKobo.length > 0 && (
                       <button
@@ -264,15 +271,24 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                         }}
                       >
                         <Send size={13} />
-                        Update {outdatedOnKobo.length} Outdated
+                        {t('koboModal.updateOutdated', { count: outdatedOnKobo.length })}
                       </button>
                     )}
                   </div>
                 </div>
 
-                <div style={{ maxHeight: 248, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5, paddingBottom: 4 }}>
+                <div
+                  style={{
+                    maxHeight: 248,
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                    paddingBottom: 4,
+                  }}
+                >
                   {downloadedNovels.length === 0 ? (
-                    <div className="muted">Download chapters for a novel first to send it to Kobo.</div>
+                    <div className="muted">{t('koboModal.noDownloaded')}</div>
                   ) : (
                     downloadedNovels.map((novel) => {
                       const onDevice = Boolean(novel.koboSync?.filePath);
@@ -310,22 +326,27 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                                 {novel.customTitle || novel.title}
                               </div>
                               <div className="muted" style={{ fontSize: 11.5 }}>
-                                {novel.cachedChapters} chapters cached
+                                {t('koboModal.chaptersCached', { count: novel.cachedChapters })}
                               </div>
                             </div>
                           </div>
                           <div>
                             {needsUpdate ? (
                               <span className="badge badge-soft-ochre">
-                                Update ({novel.koboSync?.syncedChapters} → {novel.cachedChapters} ch)
+                                {t('koboModal.statusUpdate', {
+                                  from: novel.koboSync?.syncedChapters || 0,
+                                  to: novel.cachedChapters,
+                                })}
                               </span>
                             ) : onDevice ? (
                               <span className="badge badge-soft-matcha">
                                 <CheckCircle2 size={11} />
-                                Synced
+                                {t('koboModal.statusSynced')}
                               </span>
                             ) : (
-                              <span className="badge badge-soft-neutral">Not on Kobo</span>
+                              <span className="badge badge-soft-neutral">
+                                {t('koboModal.statusNotOnKobo')}
+                              </span>
                             )}
                           </div>
                         </label>
@@ -336,7 +357,8 @@ export const KoboModal: React.FC<KoboModalProps> = ({
 
                 <div className="row-between">
                   <span className="muted" style={{ fontSize: 12 }}>
-                    Target folder: <span className="mono">{settings.koboSubfolderTemplate || 'Syosetu'}</span>
+                    {t('koboModal.targetFolder')}{' '}
+                    <span className="mono">{settings.koboSubfolderTemplate || 'Syosetu'}</span>
                   </span>
                   <button
                     type="button"
@@ -351,20 +373,19 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                     }}
                   >
                     {busyAction === 'send' ? <Loader2 size={13} className="spin" /> : <Send size={13} />}
-                    Send Selected ({selectedToSend.size})
+                    {t('koboModal.sendSelected', { count: selectedToSend.size })}
                   </button>
                 </div>
               </div>
 
-              {/* Books detected in KoboReader.sqlite */}
               {activeDevice.hasDatabase && (
                 <div className="section-card">
                   <div className="section-card-title">
-                    <span>Detected in Kobo Database ({koboBooks.length})</span>
+                    <span>{t('koboModal.dbSection', { count: koboBooks.length })}</span>
                     {loadingBooks && <Loader2 size={12} className="spin" />}
                   </div>
                   {koboBooks.length === 0 ? (
-                    <div className="muted">No sideloaded books found in KoboReader.sqlite yet.</div>
+                    <div className="muted">{t('koboModal.dbEmpty')}</div>
                   ) : (
                     <div style={{ maxHeight: 180, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
                       {koboBooks.slice(0, 40).map((kb) => (
@@ -382,11 +403,11 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                           </span>
                           <div className="row-gap" style={{ gap: 6 }}>
                             {kb.matchedSeriesCode && (
-                              <span className="badge badge-soft-indigo">Matched</span>
+                              <span className="badge badge-soft-indigo">{t('koboModal.matched')}</span>
                             )}
                             {kb.detectedChapter && (
                               <span className="badge badge-soft-neutral mono">
-                                Ch. {kb.detectedChapter}
+                                {t('card.chapterShort', { current: kb.detectedChapter })}
                               </span>
                             )}
                             <span className="mono" style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>
@@ -405,7 +426,7 @@ export const KoboModal: React.FC<KoboModalProps> = ({
 
         <div className="modal-footer">
           <button type="button" className="btn" onClick={onClose}>
-            Done
+            {t('koboModal.done')}
           </button>
         </div>
       </div>

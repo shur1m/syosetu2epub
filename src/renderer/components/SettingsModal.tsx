@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
 import { Download, FolderInput, FolderOpen, Save, X } from 'lucide-react';
-import { AppSettings, ExportFormat, SpacingMode, ThemeMode, WritingDirection } from '../../shared/types';
+import {
+  AppLanguage,
+  AppSettings,
+  ExportFormat,
+  SpacingMode,
+  ThemeMode,
+  WritingDirection,
+} from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -19,6 +27,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onImportCliLibrary,
   onExportBackup,
 }) => {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
   const [saving, setSaving] = useState(false);
 
@@ -41,52 +50,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         aria-modal="true"
       >
         <div className="modal-header">
-          <h2>Settings &amp; Library Tools</h2>
-          <button type="button" className="icon-btn" onClick={onClose}>
+          <h2>{t('settings.title')}</h2>
+          <button type="button" className="icon-btn" aria-label={t('drawer.cancel')} onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
         <div className="modal-body">
-          {/* Appearance & Storage */}
           <div className="section-card">
-            <div className="section-card-title">Appearance &amp; Library Storage</div>
+            <div className="section-card-title">{t('settings.appearanceSection')}</div>
 
             <div className="grid-2">
               <div className="field">
-                <label>Theme</label>
+                <label>{t('settings.languageLabel')}</label>
                 <select
+                  id="settings-language-select"
                   className="select-compact"
-                  value={draft.theme}
-                  onChange={(e) => setDraft({ ...draft, theme: e.target.value as ThemeMode })}
+                  value={draft.language}
+                  onChange={(e) => setDraft({ ...draft, language: e.target.value as AppLanguage })}
                 >
-                  <option value="system">System Automatic</option>
-                  <option value="light">Washi Paper (Light)</option>
-                  <option value="dark">Sumi Ink (Dark)</option>
+                  <option value="en">English</option>
+                  <option value="ja">日本語</option>
                 </select>
               </div>
 
               <div className="field">
-                <label>Syosetu Request Delay (ms)</label>
-                <input
-                  type="number"
-                  min={150}
-                  max={5000}
-                  step={50}
-                  className="input"
-                  value={draft.requestDelayMs}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      requestDelayMs: Math.max(150, parseInt(e.target.value, 10) || 450),
-                    })
-                  }
-                />
+                <label>{t('settings.themeLabel')}</label>
+                <select
+                  id="settings-theme-select"
+                  className="select-compact"
+                  value={draft.theme}
+                  onChange={(e) => setDraft({ ...draft, theme: e.target.value as ThemeMode })}
+                >
+                  <option value="system">{t('settings.themeSystem')}</option>
+                  <option value="light">{t('settings.themeLight')}</option>
+                  <option value="dark">{t('settings.themeDark')}</option>
+                </select>
               </div>
             </div>
 
             <div className="field">
-              <label>Library Data Folder (cache, covers, built EPUB/KEPUB)</label>
+              <label>{t('settings.delayLabel')}</label>
+              <input
+                type="number"
+                min={150}
+                max={5000}
+                step={50}
+                className="input"
+                value={draft.requestDelayMs}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    requestDelayMs: Math.max(150, parseInt(e.target.value, 10) || 450),
+                  })
+                }
+              />
+            </div>
+
+            <div className="field">
+              <label>{t('settings.libraryDirLabel')}</label>
               <div className="row-gap">
                 <input
                   type="text"
@@ -99,23 +121,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   className="btn btn-sm"
                   onClick={async () => {
-                    const folder = await onPickFolder('Choose Library Storage Folder');
+                    const folder = await onPickFolder(t('settings.libraryDirLabel'));
                     if (folder) setDraft({ ...draft, libraryDir: folder });
                   }}
                 >
                   <FolderOpen size={14} />
-                  Browse
+                  {t('settings.browse')}
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Default Ebook Formatting */}
           <div className="section-card">
-            <div className="section-card-title">Default EPUB / KEPUB Formatting</div>
+            <div className="section-card-title">{t('settings.epubSection')}</div>
             <div className="grid-2">
               <div className="field">
-                <label>Default Output Format</label>
+                <label>{t('settings.defaultFormat')}</label>
                 <select
                   className="select-compact"
                   value={draft.defaultExportFormat}
@@ -123,13 +144,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setDraft({ ...draft, defaultExportFormat: e.target.value as ExportFormat })
                   }
                 >
-                  <option value="kepub">KEPUB (.kepub.epub) — Recommended for Kobo</option>
-                  <option value="epub">Standard EPUB3 (.epub)</option>
+                  <option value="kepub">{t('drawer.formatKepub')}</option>
+                  <option value="epub">{t('drawer.formatEpub')}</option>
                 </select>
               </div>
 
               <div className="field">
-                <label>Default Writing Direction</label>
+                <label>{t('settings.defaultDirection')}</label>
                 <select
                   className="select-compact"
                   value={draft.defaultWritingDirection}
@@ -140,14 +161,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     })
                   }
                 >
-                  <option value="vertical">Vertical (縦書き, RTL)</option>
-                  <option value="horizontal">Horizontal (横書き, LTR)</option>
+                  <option value="vertical">{t('drawer.directionVertical')}</option>
+                  <option value="horizontal">{t('drawer.directionHorizontal')}</option>
                 </select>
               </div>
             </div>
 
             <div className="field">
-              <label>Default Spacing Mode</label>
+              <label>{t('settings.defaultSpacing')}</label>
               <select
                 className="select-compact"
                 value={draft.defaultSpacingMode}
@@ -155,14 +176,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setDraft({ ...draft, defaultSpacingMode: e.target.value as SpacingMode })
                 }
               >
-                <option value="smart">Smart — Collapse 2+ consecutive blank lines</option>
-                <option value="compact">Compact — Remove all spacer breaks (-c)</option>
-                <option value="original">Original — Keep exact Syosetu line breaks</option>
+                <option value="smart">{t('drawer.spacingSmart')}</option>
+                <option value="compact">{t('drawer.spacingCompact')}</option>
+                <option value="original">{t('drawer.spacingOriginal')}</option>
               </select>
             </div>
 
             <label className="toggle-row">
-              <span>Auto Tate-chu-yoko (縦中横) for 2-digit numbers &amp; !?</span>
+              <span>{t('drawer.tcyTitle')}</span>
               <input
                 type="checkbox"
                 checked={draft.defaultAutoTateChuYoko}
@@ -170,7 +191,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
             <label className="toggle-row">
-              <span>Include Author Preface (前書き)</span>
+              <span>{t('drawer.prefaceTitle')}</span>
               <input
                 type="checkbox"
                 checked={draft.defaultIncludePreface}
@@ -178,7 +199,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
             <label className="toggle-row">
-              <span>Include Author Afterword (後書き)</span>
+              <span>{t('drawer.afterwordTitle')}</span>
               <input
                 type="checkbox"
                 checked={draft.defaultIncludeAfterword}
@@ -187,12 +208,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
           </div>
 
-          {/* Kobo Integration Settings */}
           <div className="section-card">
-            <div className="section-card-title">Kobo USB Sync Preferences</div>
+            <div className="section-card-title">{t('settings.koboSection')}</div>
 
             <div className="field">
-              <label>Kobo Destination Subfolder Template</label>
+              <label>{t('settings.koboTemplate')}</label>
               <input
                 type="text"
                 className="input mono"
@@ -202,19 +222,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(e) => setDraft({ ...draft, koboSubfolderTemplate: e.target.value })}
               />
               <span className="muted" style={{ fontSize: 11.5 }}>
-                Tokens: <code>{'{author}'}</code>, <code>{'{title}'}</code>, <code>{'{code}'}</code>,{' '}
-                <code>{'{shelf}'}</code>
+                {t('settings.koboTokens')}
               </span>
             </div>
 
             <div className="field">
-              <label>Custom Kobo Mount Folder (Optional)</label>
+              <label>{t('settings.koboCustomMount')}</label>
               <div className="row-gap">
                 <input
                   type="text"
                   className="input mono"
                   style={{ fontSize: 12 }}
-                  placeholder="Leave blank for automatic macOS / Windows USB detection"
+                  placeholder={t('settings.koboCustomMountPlaceholder')}
                   value={draft.koboCustomMountPath}
                   onChange={(e) => setDraft({ ...draft, koboCustomMountPath: e.target.value })}
                 />
@@ -222,20 +241,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   className="btn btn-sm"
                   onClick={async () => {
-                    const folder = await onPickFolder('Select Kobo Mount Folder');
+                    const folder = await onPickFolder(t('settings.koboCustomMount'));
                     if (folder) setDraft({ ...draft, koboCustomMountPath: folder });
                   }}
                 >
                   <FolderOpen size={14} />
-                  Browse
+                  {t('settings.browse')}
                 </button>
               </div>
             </div>
 
             <label className="toggle-row">
               <span>
-                Prefer KEPUB (.kepub.epub) when sending to Kobo
-                <small>Enables native Kobo stats, faster page turns, and crisp Japanese vertical rendering</small>
+                {t('settings.koboPreferKepub')}
+                <small>{t('settings.koboPreferKepubSub')}</small>
               </span>
               <input
                 type="checkbox"
@@ -246,8 +265,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <label className="toggle-row">
               <span>
-                Auto-sync reading progress when Kobo connects
-                <small>Reads KoboReader.sqlite read-only to update chapter &amp; % progress</small>
+                {t('settings.koboAutoSync')}
+                <small>{t('settings.koboAutoSyncSub')}</small>
               </span>
               <input
                 type="checkbox"
@@ -259,17 +278,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
           </div>
 
-          {/* Migration & Backup */}
           <div className="section-card">
-            <div className="section-card-title">Migration &amp; Backup</div>
+            <div className="section-card-title">{t('settings.migrationSection')}</div>
             <div className="row-gap" style={{ flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-sm" onClick={onImportCliLibrary}>
                 <FolderInput size={14} />
-                Import Legacy CLI Library (novels.json + cache)
+                {t('settings.importCli')}
               </button>
               <button type="button" className="btn btn-sm" onClick={onExportBackup}>
                 <Download size={14} />
-                Export Library Backup JSON
+                {t('settings.exportBackup')}
               </button>
             </div>
           </div>
@@ -277,11 +295,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="modal-footer">
           <button type="button" className="btn" onClick={onClose}>
-            Cancel
+            {t('drawer.cancel')}
           </button>
           <button type="button" className="btn btn-primary" disabled={saving} onClick={handleSave}>
             <Save size={14} />
-            Save Settings
+            {t('settings.saveSettings')}
           </button>
         </div>
       </div>

@@ -5,6 +5,8 @@ import {
   ContinueDownloadRequest,
   CoverPalette,
   DesktopAPI,
+  DiscoverNovelItem,
+  DiscoverQuery,
   DownloadTaskProgress,
   ExportFormat,
   KoboBookEntry,
@@ -31,6 +33,7 @@ function createBrowserPreviewApi(): DesktopAPI {
   const koboListeners = new Set<(d: KoboDevice[]) => void>();
 
   let settings: AppSettings = {
+    language: 'en',
     theme: 'light',
     libraryDir: '~/Library/Application Support/Syosetu2EPUB',
     defaultWritingDirection: 'vertical',
@@ -488,6 +491,243 @@ function createBrowserPreviewApi(): DesktopAPI {
         bodyHtml:
           '<p>　窓から差し込む柔らかな朝日が、書棚に並ぶ背表紙を淡く照らしていた。</p><p>「おはようございます、マイン」</p><p>　古い<ruby>羊皮紙<rt>ようひし</rt></ruby>の香りが漂う部屋の中で、ページをめくる音が静かに響く。物語はここから、また新しい章へと歩み出していくのだった。</p>',
         afterwordHtml: '<p>次回更新もどうぞお楽しみに！</p>',
+      };
+    },
+    discoverSearch: async (query: DiscoverQuery) => {
+      const owned = new Set(novels.map((n) => n.seriesCode));
+      const catalog: Omit<DiscoverNovelItem, 'alreadyInLibrary'>[] = [
+        {
+          seriesCode: 'n6316bn',
+          sourceSite: 'ncode',
+          url: 'https://ncode.syosetu.com/n6316bn/',
+          title: '転生したらスライムだった件',
+          author: '伏瀬',
+          synopsis:
+            '突然通り魔に刺されて死んでしまった三上悟。気がつくと異世界でスライムに転生していた！ユニークスキル『大賢者』と『捕食者』を手に、魔物たちの国を築いていく異世界ファンタジー。',
+          genreCode: 201,
+          bigGenreCode: 2,
+          tags: ['異世界転生', 'ファンタジー', '建国', 'チート', '完結'],
+          publicationStatus: 'completed',
+          isShortStory: false,
+          totalChapters: 304,
+          charCount: 1620000,
+          globalPoints: 1024000,
+          bookmarks: 412000,
+          reviews: 940,
+          weeklyPoints: 28500,
+          lastUpdatedAt: '2024-11-10 18:00:00',
+        },
+        {
+          seriesCode: 'n9636x',
+          sourceSite: 'ncode',
+          url: 'https://ncode.syosetu.com/n9636x/',
+          title: '薬屋のひとりごと',
+          author: '日向夏',
+          synopsis:
+            '花街で薬師をしていた少女・猫猫（マオマオ）は、ある日人さらいに遭い後宮へ売られてしまう。毒と薬への異常な執着心と知識を武器に、後宮で起きる不可解な事件を次々と解き明かしていく。',
+          genreCode: 304,
+          bigGenreCode: 3,
+          tags: ['ミステリー', '推理', '中華風', '後宮', '書籍化'],
+          publicationStatus: 'ongoing',
+          isShortStory: false,
+          totalChapters: 418,
+          charCount: 1480000,
+          globalPoints: 892000,
+          bookmarks: 365000,
+          reviews: 820,
+          weeklyPoints: 34200,
+          lastUpdatedAt: '2026-12-20 20:00:00',
+        },
+        {
+          seriesCode: 'n7975cr',
+          sourceSite: 'ncode',
+          url: 'https://ncode.syosetu.com/n7975cr/',
+          title: '蜘蛛ですが、なにか？',
+          author: '馬場翁',
+          synopsis:
+            '女子高生だったはずの「私」は突然ファンタジー世界の蜘蛛の魔物に転生してしまった。しかも生まれた場所は凶悪な魔物だらけの超危険ダンジョン！知恵とスキルを駆使して生き延びろ！',
+          genreCode: 201,
+          bigGenreCode: 2,
+          tags: ['異世界転生', 'ダンジョン', '女主人公', 'モンスター転生', '完結'],
+          publicationStatus: 'completed',
+          isShortStory: false,
+          totalChapters: 597,
+          charCount: 1850000,
+          globalPoints: 765000,
+          bookmarks: 298000,
+          reviews: 610,
+          weeklyPoints: 19400,
+          lastUpdatedAt: '2022-01-28 19:00:00',
+        },
+        {
+          seriesCode: 'n1576cu',
+          sourceSite: 'ncode',
+          url: 'https://ncode.syosetu.com/n1576cu/',
+          title: '悪役令嬢なのでラスボスを飼ってみました',
+          author: '永瀬さらさ',
+          synopsis:
+            '婚約破棄の瞬間に前世の記憶を取り戻した公爵令嬢アイリーン。破滅ルートを回避するため、彼女は乙女ゲームのラスボスである魔王クロードにプロポーズすることを決意する！',
+          genreCode: 101,
+          bigGenreCode: 1,
+          tags: ['異世界転生', '悪役令嬢', '婚約破棄', '恋愛', 'ハッピーエンド'],
+          publicationStatus: 'completed',
+          isShortStory: false,
+          totalChapters: 148,
+          charCount: 420000,
+          globalPoints: 520000,
+          bookmarks: 184000,
+          reviews: 410,
+          weeklyPoints: 16800,
+          lastUpdatedAt: '2025-08-12 12:00:00',
+        },
+        {
+          seriesCode: 'n2710db',
+          sourceSite: 'ncode',
+          url: 'https://ncode.syosetu.com/n2710db/',
+          title: 'とんでもスキルで異世界放浪メシ',
+          author: '江口連',
+          synopsis:
+            '異世界召喚に巻き込まれた平凡なサラリーマン・ムコーダ。彼の固有スキル『ネットスーパー』で取り寄せた現代の調味料と料理に惹かれ、伝説の魔獣フェルが従魔になってしまう。',
+          genreCode: 201,
+          bigGenreCode: 2,
+          tags: ['異世界転移', 'グルメ', '料理', 'ほのぼの', 'チート'],
+          publicationStatus: 'ongoing',
+          isShortStory: false,
+          totalChapters: 685,
+          charCount: 2140000,
+          globalPoints: 938000,
+          bookmarks: 392000,
+          reviews: 730,
+          weeklyPoints: 41500,
+          lastUpdatedAt: '2026-12-24 19:00:00',
+        },
+        {
+          seriesCode: 'n3289ds',
+          sourceSite: 'ncode',
+          url: 'https://ncode.syosetu.com/n3289ds/',
+          title: '異世界のんびり農家',
+          author: '内藤騎之介',
+          synopsis:
+            '闘病の末に命を落とした青年は、神様から『万能農具』を授かり異世界の森で第二の人生を始める。畑を耕すうちに吸血鬼やエルフ、ドラゴンまで集まり、やがて賑やかな村になっていく。',
+          genreCode: 201,
+          bigGenreCode: 2,
+          tags: ['異世界転移', 'スローライフ', '農業', '日常', 'ほのぼの'],
+          publicationStatus: 'ongoing',
+          isShortStory: false,
+          totalChapters: 882,
+          charCount: 2350000,
+          globalPoints: 810000,
+          bookmarks: 334000,
+          reviews: 520,
+          weeklyPoints: 31800,
+          lastUpdatedAt: '2026-12-25 18:00:00',
+        },
+        {
+          seriesCode: 'n8611bv',
+          sourceSite: 'ncode',
+          url: 'https://ncode.syosetu.com/n8611bv/',
+          title: '痛いのは嫌なので防御力に極振りしたいと思います。',
+          author: '夕蜜柑',
+          synopsis:
+            '友人に誘われてVRMMOを始めたメイプル。痛いのが嫌だという理由だけでステータスを防御力に全振りした結果、あらゆる攻撃を無効化する最凶の初心者プレイヤーが誕生した！',
+          genreCode: 401,
+          bigGenreCode: 4,
+          tags: ['VRMMO', 'VRゲーム', '女主人公', 'コメディー', 'ほのぼの'],
+          publicationStatus: 'ongoing',
+          isShortStory: false,
+          totalChapters: 520,
+          charCount: 1520000,
+          globalPoints: 742000,
+          bookmarks: 289000,
+          reviews: 560,
+          weeklyPoints: 22900,
+          lastUpdatedAt: '2026-12-18 17:00:00',
+        },
+        {
+          seriesCode: 'n4830bu',
+          sourceSite: 'ncode',
+          url: 'https://ncode.syosetu.com/n4830bu/',
+          title: '本好きの下剋上　～司書になるためには手段を選んでいられません～',
+          author: '香月美夜',
+          synopsis:
+            '幼い頃から本が大好きな女子大生が異世界に転生。本が手に入らないなら自分で作ればいいと決意し、紙づくりから印刷技術まで切り拓くビブリア・ファンタジー。',
+          genreCode: 201,
+          bigGenreCode: 2,
+          tags: ['ファンタジー', '異世界転生', '書籍化', '完結'],
+          publicationStatus: 'completed',
+          isShortStory: false,
+          totalChapters: 677,
+          charCount: 4450000,
+          globalPoints: 1120000,
+          bookmarks: 438000,
+          reviews: 1240,
+          weeklyPoints: 27400,
+          lastUpdatedAt: '2017-03-12 12:00:00',
+        },
+      ];
+
+      let list = catalog.map((item) => ({ ...item, alreadyInLibrary: owned.has(item.seriesCode) }));
+
+      if (query.genres && query.genres.length > 0) {
+        list = list.filter((i) => query.genres!.includes(i.genreCode));
+      }
+      if (query.novelType === 'er') {
+        list = list.filter((i) => i.publicationStatus === 'completed');
+      } else if (query.novelType === 'r') {
+        list = list.filter((i) => i.publicationStatus === 'ongoing');
+      } else if (query.novelType === 't') {
+        list = list.filter((i) => i.isShortStory);
+      }
+      if (query.isTensei) {
+        list = list.filter((i) => i.tags.some((t) => t.includes('転生')));
+      }
+      if (query.isTenni) {
+        list = list.filter((i) => i.tags.some((t) => t.includes('転移')));
+      }
+      if (query.word?.trim()) {
+        const w = query.word.trim().toLowerCase();
+        list = list.filter((i) =>
+          `${i.title} ${i.author} ${i.synopsis} ${i.tags.join(' ')}`.toLowerCase().includes(w)
+        );
+      }
+      if (query.notword?.trim()) {
+        const nw = query.notword.trim().toLowerCase();
+        list = list.filter(
+          (i) => !`${i.title} ${i.synopsis} ${i.tags.join(' ')}`.toLowerCase().includes(nw)
+        );
+      }
+      if (query.minLength) {
+        list = list.filter((i) => i.charCount >= query.minLength!);
+      }
+      if (query.maxLength) {
+        list = list.filter((i) => i.charCount <= query.maxLength!);
+      }
+
+      const order = query.order || 'weeklypoint';
+      list.sort((a, b) => {
+        if (order === 'hyoka') return b.globalPoints - a.globalPoints;
+        if (order === 'favnovelcnt') return b.bookmarks - a.bookmarks;
+        if (order === 'reviewcnt') return b.reviews - a.reviews;
+        if (order === 'lengthdesc') return b.charCount - a.charCount;
+        if (order === 'lengthasc') return a.charCount - b.charCount;
+        if (order === 'new') return b.lastUpdatedAt.localeCompare(a.lastUpdatedAt);
+        return (b.weeklyPoints || 0) - (a.weeklyPoints || 0);
+      });
+
+      return {
+        totalCount: list.length,
+        page: query.page || 1,
+        limit: query.limit || 24,
+        items: list,
+      };
+    },
+    getPersonalizedRecommendations: async () => {
+      const owned = new Set(novels.map((n) => n.seriesCode));
+      const base = await createBrowserPreviewApi().discoverSearch({ order: 'weeklypoint', limit: 20 });
+      return {
+        basedOnTags: ['ファンタジー', '異世界転生', 'VRMMO'],
+        basedOnGenres: [201, 401],
+        items: base.items.filter((i) => !owned.has(i.seriesCode)).slice(0, 6),
       };
     },
     detectKoboDevices: async () => getDemoDevices(),

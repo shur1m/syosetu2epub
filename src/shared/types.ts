@@ -4,7 +4,79 @@ export type SpacingMode = 'original' | 'smart' | 'compact';
 export type ExportFormat = 'epub' | 'kepub';
 export type PublicationStatus = 'ongoing' | 'completed' | 'short_story' | 'unknown';
 export type ThemeMode = 'system' | 'light' | 'dark';
+export type AppLanguage = 'en' | 'ja';
 export type CoverPalette = 'indigo' | 'vermilion' | 'matcha' | 'sumi' | 'plum' | 'ochre';
+
+export type DiscoverOrder =
+  | 'dailypoint'
+  | 'weeklypoint'
+  | 'monthlypoint'
+  | 'quarterpoint'
+  | 'yearlypoint'
+  | 'hyoka'
+  | 'favnovelcnt'
+  | 'reviewcnt'
+  | 'weekly'
+  | 'new'
+  | 'lengthdesc'
+  | 'lengthasc';
+
+export type DiscoverNovelType = '' | 'er' | 'r' | 't' | 're';
+
+export interface DiscoverQuery {
+  site?: 'ncode' | 'novel18';
+  word?: string;
+  notword?: string;
+  tagsOnly?: boolean;
+  genres?: number[]; // Official Syosetu genre codes (e.g. 201, 202, 101)
+  nocGenres?: number[]; // Official Novel18 nocgenre codes (1..4)
+  order?: DiscoverOrder;
+  novelType?: DiscoverNovelType;
+  minLength?: number;
+  maxLength?: number;
+  isTensei?: boolean;
+  isTenni?: boolean;
+  excludeGore?: boolean;
+  page?: number;
+  limit?: number;
+}
+
+export interface DiscoverNovelItem {
+  seriesCode: string;
+  sourceSite: 'ncode' | 'novel18';
+  url: string;
+  title: string;
+  author: string;
+  synopsis: string;
+  genreCode: number;
+  bigGenreCode: number;
+  tags: string[];
+  publicationStatus: PublicationStatus;
+  isShortStory: boolean;
+  totalChapters: number;
+  charCount: number;
+  globalPoints: number;
+  bookmarks: number;
+  reviews: number;
+  dailyPoints?: number;
+  weeklyPoints?: number;
+  monthlyPoints?: number;
+  lastUpdatedAt: string;
+  alreadyInLibrary: boolean;
+}
+
+export interface DiscoverSearchResult {
+  totalCount: number;
+  page: number;
+  limit: number;
+  items: DiscoverNovelItem[];
+}
+
+export interface PersonalizedRecommendationResult {
+  basedOnTags: string[];
+  basedOnGenres: number[];
+  items: DiscoverNovelItem[];
+}
 
 export interface ChapterMeta {
   index: number; // 1-based chapter index
@@ -85,6 +157,7 @@ export interface NovelRecord {
 }
 
 export interface AppSettings {
+  language: AppLanguage;
   theme: ThemeMode;
   libraryDir: string; // Where covers, cache, and built EPUBs are stored
   defaultWritingDirection: WritingDirection;
@@ -240,6 +313,10 @@ export interface DesktopAPI {
 
   // Reader
   getChapterContent: (seriesCode: string, chapterIndex: number) => Promise<ChapterContentView>;
+
+  // Discovery & Recommendations (Syosetu Official API)
+  discoverSearch: (query: DiscoverQuery) => Promise<DiscoverSearchResult>;
+  getPersonalizedRecommendations: () => Promise<PersonalizedRecommendationResult>;
 
   // Kobo
   detectKoboDevices: () => Promise<KoboDevice[]>;

@@ -27,6 +27,7 @@ export function pickDeterministicPalette(seed: string): CoverPalette {
 
 export function createDefaultSettings(libraryDir?: string): AppSettings {
   return {
+    language: 'en',
     theme: 'system',
     libraryDir: libraryDir || getDefaultLibraryDir(),
     defaultWritingDirection: 'vertical',

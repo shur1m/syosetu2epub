@@ -1,6 +1,7 @@
 import React from 'react';
 import { Check, Tablet } from 'lucide-react';
 import { NovelRecord } from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
 import { getCoverTheme } from '../utils/coverRenderer';
 
 interface BookGridProps {
@@ -20,6 +21,8 @@ export const BookGrid: React.FC<BookGridProps> = ({
   onSelect,
   onToggleCheck,
 }) => {
+  const { t } = useI18n();
+
   return (
     <div className="book-grid">
       {novels.map((novel) => {
@@ -64,7 +67,7 @@ export const BookGrid: React.FC<BookGridProps> = ({
               <div className="cover-badges">
                 <button
                   type="button"
-                  aria-label={`Select ${displayTitle}`}
+                  aria-label={displayTitle}
                   onClick={(e) => {
                     e.stopPropagation();
                     onToggleCheck(novel.seriesCode);
@@ -88,19 +91,14 @@ export const BookGrid: React.FC<BookGridProps> = ({
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
                   {newChapters > 0 && (
-                    <span className="badge badge-update">+{newChapters} new</span>
+                    <span className="badge badge-update">
+                      {t('badge.newChapters', { count: newChapters })}
+                    </span>
                   )}
                   {isOnKobo && (
-                    <span
-                      className={`badge ${koboNeedsUpdate ? 'badge-kobo-stale' : 'badge-kobo'}`}
-                      title={
-                        koboNeedsUpdate
-                          ? 'Newer chapters cached than on Kobo'
-                          : 'Synced on Kobo'
-                      }
-                    >
+                    <span className={`badge ${koboNeedsUpdate ? 'badge-kobo-stale' : 'badge-kobo'}`}>
                       <Tablet size={10} />
-                      {koboNeedsUpdate ? 'Update Kobo' : 'Kobo'}
+                      {koboNeedsUpdate ? t('badge.updateKobo') : t('badge.kobo')}
                     </span>
                   )}
                 </div>
@@ -116,7 +114,7 @@ export const BookGrid: React.FC<BookGridProps> = ({
               <div className="book-card-footer">
                 <div className="progress-row">
                   <span>
-                    Ch. {novel.currentChapter}/{totalDenom}
+                    {t('card.chapterProgress', { current: novel.currentChapter, total: totalDenom })}
                   </span>
                   <span>{novel.readingPercent}%</span>
                 </div>

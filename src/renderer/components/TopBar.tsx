@@ -1,5 +1,6 @@
 import React from 'react';
 import { LayoutGrid, List, Plus, RefreshCw, Search } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 
 export type SortKey = 'updated' | 'lastRead' | 'title' | 'author' | 'progress' | 'chapters';
 export type ViewMode = 'grid' | 'list';
@@ -14,6 +15,7 @@ interface TopBarProps {
   isCheckingUpdates: boolean;
   onCheckAllUpdates: () => void;
   onOpenAddModal: () => void;
+  isDiscoverView: boolean;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -26,55 +28,86 @@ export const TopBar: React.FC<TopBarProps> = ({
   isCheckingUpdates,
   onCheckAllUpdates,
   onOpenAddModal,
+  isDiscoverView,
 }) => {
+  const { language, setLanguage, t } = useI18n();
+
   return (
     <header className="topbar">
-      <div className="search-box">
-        <Search size={15} />
-        <input
-          id="library-search-input"
-          type="search"
-          className="search-input"
-          placeholder="Search title, author, code, tag…"
-          value={searchQuery}
-          onChange={(e) => onSearchChange(e.target.value)}
-        />
-      </div>
+      {!isDiscoverView ? (
+        <div className="search-box">
+          <Search size={15} />
+          <input
+            id="library-search-input"
+            type="search"
+            className="search-input"
+            placeholder={t('topbar.searchPlaceholder')}
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+          />
+        </div>
+      ) : (
+        <div style={{ flex: 1 }} />
+      )}
 
       <div className="topbar-controls">
-        <select
-          id="library-sort-select"
-          className="select-compact"
-          value={sortKey}
-          onChange={(e) => onSortChange(e.target.value as SortKey)}
-          aria-label="Sort books"
-        >
-          <option value="updated">Sort: Recently Updated</option>
-          <option value="lastRead">Sort: Recently Read</option>
-          <option value="title">Sort: Title</option>
-          <option value="author">Sort: Author</option>
-          <option value="progress">Sort: Reading Progress</option>
-          <option value="chapters">Sort: Chapter Count</option>
-        </select>
+        {!isDiscoverView && (
+          <>
+            <select
+              id="library-sort-select"
+              className="select-compact"
+              value={sortKey}
+              onChange={(e) => onSortChange(e.target.value as SortKey)}
+              aria-label={t('topbar.sort.updated')}
+            >
+              <option value="updated">{t('topbar.sort.updated')}</option>
+              <option value="lastRead">{t('topbar.sort.lastRead')}</option>
+              <option value="title">{t('topbar.sort.title')}</option>
+              <option value="author">{t('topbar.sort.author')}</option>
+              <option value="progress">{t('topbar.sort.progress')}</option>
+              <option value="chapters">{t('topbar.sort.chapters')}</option>
+            </select>
 
-        <div className="segmented" role="group" aria-label="View mode">
+            <div className="segmented" role="group" aria-label={t('topbar.viewGrid')}>
+              <button
+                type="button"
+                id="btn-view-grid"
+                className={viewMode === 'grid' ? 'active' : ''}
+                onClick={() => onViewModeChange('grid')}
+                title={t('topbar.viewGrid')}
+              >
+                <LayoutGrid size={15} />
+              </button>
+              <button
+                type="button"
+                id="btn-view-list"
+                className={viewMode === 'list' ? 'active' : ''}
+                onClick={() => onViewModeChange('list')}
+                title={t('topbar.viewList')}
+              >
+                <List size={15} />
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* Instant EN / 日本語 UI Switcher */}
+        <div className="lang-toggle" role="group" aria-label={t('topbar.switchLang')}>
           <button
             type="button"
-            id="btn-view-grid"
-            className={viewMode === 'grid' ? 'active' : ''}
-            onClick={() => onViewModeChange('grid')}
-            title="Bookshelf Grid"
+            id="btn-lang-en"
+            className={language === 'en' ? 'active' : ''}
+            onClick={() => setLanguage('en')}
           >
-            <LayoutGrid size={15} />
+            EN
           </button>
           <button
             type="button"
-            id="btn-view-list"
-            className={viewMode === 'list' ? 'active' : ''}
-            onClick={() => onViewModeChange('list')}
-            title="Table List"
+            id="btn-lang-ja"
+            className={language === 'ja' ? 'active' : ''}
+            onClick={() => setLanguage('ja')}
           >
-            <List size={15} />
+            日本語
           </button>
         </div>
 
@@ -84,10 +117,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="btn"
           disabled={isCheckingUpdates}
           onClick={onCheckAllUpdates}
-          title="Check all novels on Syosetu for new chapters"
         >
           <RefreshCw size={14} className={isCheckingUpdates ? 'spin' : ''} />
-          <span>{isCheckingUpdates ? 'Checking…' : 'Check Updates'}</span>
+          <span>{isCheckingUpdates ? t('topbar.checking') : t('topbar.checkUpdates')}</span>
         </button>
 
         <button
@@ -97,7 +129,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenAddModal}
         >
           <Plus size={15} />
-          <span>Add Novel</span>
+          <span>{t('topbar.addNovel')}</span>
         </button>
       </div>
     </header>

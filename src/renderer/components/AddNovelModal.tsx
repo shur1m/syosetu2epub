@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Loader2, Search, X } from 'lucide-react';
 import { AddNovelRequest, AppSettings, ExportFormat, NovelPreview } from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
 
 interface AddNovelModalProps {
   settings: AppSettings;
@@ -15,6 +16,7 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
   onPreview,
   onAdd,
 }) => {
+  const { t } = useI18n();
   const [urlOrCode, setUrlOrCode] = useState('');
   const [siteHint, setSiteHint] = useState<'ncode' | 'novel18'>('ncode');
   const [preview, setPreview] = useState<NovelPreview | null>(null);
@@ -77,8 +79,8 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="modal-header">
-          <h2>Add Syosetu Novel</h2>
-          <button type="button" className="icon-btn" onClick={onClose}>
+          <h2>{t('addModal.title')}</h2>
+          <button type="button" className="icon-btn" aria-label={t('drawer.cancel')} onClick={onClose}>
             <X size={16} />
           </button>
         </div>
@@ -86,14 +88,14 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
         <form onSubmit={handleSubmit}>
           <div className="modal-body">
             <div className="field">
-              <label htmlFor="add-novel-url">Syosetu URL or Novel Code</label>
+              <label htmlFor="add-novel-url">{t('addModal.urlLabel')}</label>
               <div className="row-gap">
                 <input
                   id="add-novel-url"
                   type="text"
                   className="input"
                   autoFocus
-                  placeholder="https://ncode.syosetu.com/n4830bu/ or n4830bu"
+                  placeholder={t('addModal.urlPlaceholder')}
                   value={urlOrCode}
                   onChange={(e) => setUrlOrCode(e.target.value)}
                 />
@@ -105,12 +107,12 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
                   onClick={handleFetchPreview}
                 >
                   {isLoadingPreview ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
-                  Preview
+                  {t('addModal.preview')}
                 </button>
               </div>
               <div className="row-gap" style={{ marginTop: 4 }}>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  Default site for bare codes:
+                  {t('addModal.siteHint')}
                 </span>
                 <label className="row-gap" style={{ gap: 4, fontSize: 12 }}>
                   <input
@@ -151,13 +153,15 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
                   <strong style={{ fontFamily: 'var(--font-serif)', fontSize: 15 }}>
                     {preview.title}
                   </strong>
-                  <span className="badge badge-soft-indigo">{preview.totalChapters} chapters</span>
+                  <span className="badge badge-soft-indigo">
+                    {t('addModal.chaptersBadge', { count: preview.totalChapters })}
+                  </span>
                 </div>
                 <div className="muted" style={{ fontSize: 12.5 }}>
-                  Author: {preview.author} · Code: <span className="mono">{preview.seriesCode}</span>
+                  {t('addModal.authorCode', { author: preview.author, code: preview.seriesCode })}
                   {preview.alreadyInLibrary && (
                     <span className="badge badge-soft-ochre" style={{ marginLeft: 8 }}>
-                      Already in Library
+                      {t('addModal.alreadyInLibrary')}
                     </span>
                   )}
                 </div>
@@ -178,22 +182,22 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
             )}
 
             <div className="field">
-              <label>Initial Download Scope</label>
+              <label>{t('addModal.scopeLabel')}</label>
               <select
                 className="select-compact"
                 value={downloadMode}
                 onChange={(e) => setDownloadMode(e.target.value as AddNovelRequest['downloadMode'])}
               >
-                <option value="all">Download all chapters &amp; build ebook</option>
-                <option value="first_n">Download first N chapters (continue later)</option>
-                <option value="range">Download custom chapter range</option>
-                <option value="metadata_only">Track in library only (download chapters later)</option>
+                <option value="all">{t('addModal.scopeAll')}</option>
+                <option value="first_n">{t('addModal.scopeFirstN')}</option>
+                <option value="range">{t('addModal.scopeRange')}</option>
+                <option value="metadata_only">{t('addModal.scopeMeta')}</option>
               </select>
             </div>
 
             {downloadMode === 'first_n' && (
               <div className="field">
-                <label>Number of initial chapters</label>
+                <label>{t('addModal.firstNLabel')}</label>
                 <input
                   type="number"
                   min={1}
@@ -207,7 +211,7 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
             {downloadMode === 'range' && (
               <div className="grid-2">
                 <div className="field">
-                  <label>Start Chapter</label>
+                  <label>{t('addModal.startChapter')}</label>
                   <input
                     type="number"
                     min={1}
@@ -217,7 +221,7 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
                   />
                 </div>
                 <div className="field">
-                  <label>End Chapter</label>
+                  <label>{t('addModal.endChapter')}</label>
                   <input
                     type="number"
                     min={1}
@@ -231,25 +235,25 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
 
             <div className="grid-2">
               <div className="field">
-                <label>Output Format</label>
+                <label>{t('addModal.outputFormat')}</label>
                 <select
                   className="select-compact"
                   value={preferredFormat}
                   onChange={(e) => setPreferredFormat(e.target.value as ExportFormat)}
                 >
-                  <option value="kepub">KEPUB (Recommended for Kobo)</option>
-                  <option value="epub">Standard EPUB3</option>
+                  <option value="kepub">{t('drawer.formatKepub')}</option>
+                  <option value="epub">{t('drawer.formatEpub')}</option>
                 </select>
               </div>
               <div className="field">
-                <label>Writing Direction</label>
+                <label>{t('addModal.writingDirection')}</label>
                 <select
                   className="select-compact"
                   value={writingDirection}
                   onChange={(e) => setWritingDirection(e.target.value as 'vertical' | 'horizontal')}
                 >
-                  <option value="vertical">Vertical (縦書き, RTL)</option>
-                  <option value="horizontal">Horizontal (横書き, LTR)</option>
+                  <option value="vertical">{t('drawer.directionVertical')}</option>
+                  <option value="horizontal">{t('drawer.directionHorizontal')}</option>
                 </select>
               </div>
             </div>
@@ -257,7 +261,7 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={onClose}>
-              Cancel
+              {t('drawer.cancel')}
             </button>
             <button
               type="submit"
@@ -266,7 +270,9 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
               disabled={isSubmitting || !urlOrCode.trim()}
             >
               {isSubmitting ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
-              {downloadMode === 'metadata_only' ? 'Add to Library' : 'Download & Build'}
+              {downloadMode === 'metadata_only'
+                ? t('addModal.addLibraryBtn')
+                : t('addModal.downloadBuildBtn')}
             </button>
           </div>
         </form>

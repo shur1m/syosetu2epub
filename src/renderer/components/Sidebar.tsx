@@ -5,6 +5,7 @@ import {
   BookMarked,
   CheckCircle2,
   Clock,
+  Compass,
   DownloadCloud,
   FolderHeart,
   Library,
@@ -14,6 +15,7 @@ import {
   Tablet,
 } from 'lucide-react';
 import { KoboDevice, NovelRecord } from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
 
 export type NavFilter =
   | 'all'
@@ -23,6 +25,7 @@ export type NavFilter =
   | 'on_hold'
   | 'updates'
   | 'on_kobo'
+  | 'discover'
   | `shelf:${string}`;
 
 interface SidebarProps {
@@ -38,12 +41,12 @@ interface SidebarProps {
   isMac: boolean;
 }
 
-function formatBytes(bytes?: number): string {
+function formatBytesAmount(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
   const gb = bytes / (1024 * 1024 * 1024);
-  if (gb >= 1) return `${gb.toFixed(1)} GB free`;
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
   const mb = bytes / (1024 * 1024);
-  return `${Math.round(mb)} MB free`;
+  return `${Math.round(mb)} MB`;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -58,6 +61,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   isMac,
 }) => {
+  const { t } = useI18n();
+
   const counts = {
     all: novels.length,
     reading: novels.filter((n) => n.readingStatus === 'reading').length,
@@ -68,7 +73,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     on_kobo: novels.filter((n) => Boolean(n.koboSync?.filePath)).length,
   };
 
-  // Gather unique custom shelves
   const shelfCounts = new Map<string, number>();
   for (const n of novels) {
     for (const shelf of n.shelves) {
@@ -77,22 +81,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }
   const shelves = Array.from(shelfCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   const primaryKobo = koboDevices[0];
+  const freeAmt = formatBytesAmount(primaryKobo?.freeBytes);
 
   return (
-    <aside className="sidebar" aria-label="Library Navigation">
+    <aside className="sidebar" aria-label={t('nav.section.library')}>
       <div className={`sidebar-drag-header ${isMac ? 'is-mac' : ''}`}>
         <div className="brand-mark" aria-hidden="true">
           書
         </div>
         <div>
           <div className="brand-title">Syosetu2EPUB</div>
-          <div className="brand-sub">Library &amp; Kobo Sync</div>
+          <div className="brand-sub">{t('app.subtitle')}</div>
         </div>
       </div>
 
       <div className="sidebar-scroll">
         <div>
-          <div className="nav-section-label">Library</div>
+          <div className="nav-section-label">{t('nav.section.discover')}</div>
+          <div className="nav-list">
+            <button
+              type="button"
+              id="nav-discover"
+              className={`nav-item ${activeFilter === 'discover' ? 'active' : ''}`}
+              onClick={() => onSelectFilter('discover')}
+            >
+              <Compass size={16} />
+              <span>{t('nav.discover')}</span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div className="nav-section-label">{t('nav.section.library')}</div>
           <div className="nav-list">
             <button
               type="button"
@@ -101,7 +121,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectFilter('all')}
             >
               <Library size={16} />
-              <span>All Books</span>
+              <span>{t('nav.all')}</span>
               <span className="nav-count">{counts.all}</span>
             </button>
 
@@ -112,7 +132,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectFilter('reading')}
             >
               <BookOpen size={16} />
-              <span>Reading</span>
+              <span>{t('nav.reading')}</span>
               <span className="nav-count">{counts.reading}</span>
             </button>
 
@@ -123,7 +143,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectFilter('unread')}
             >
               <Clock size={16} />
-              <span>Plan to Read</span>
+              <span>{t('nav.unread')}</span>
               <span className="nav-count">{counts.unread}</span>
             </button>
 
@@ -134,7 +154,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectFilter('completed')}
             >
               <CheckCircle2 size={16} />
-              <span>Completed</span>
+              <span>{t('nav.completed')}</span>
               <span className="nav-count">{counts.completed}</span>
             </button>
 
@@ -145,14 +165,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectFilter('on_hold')}
             >
               <PauseCircle size={16} />
-              <span>On Hold</span>
+              <span>{t('nav.onHold')}</span>
               <span className="nav-count">{counts.on_hold}</span>
             </button>
           </div>
         </div>
 
         <div>
-          <div className="nav-section-label">Sync &amp; Updates</div>
+          <div className="nav-section-label">{t('nav.section.sync')}</div>
           <div className="nav-list">
             <button
               type="button"
@@ -161,7 +181,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectFilter('updates')}
             >
               <DownloadCloud size={16} />
-              <span>New Chapters</span>
+              <span>{t('nav.updates')}</span>
               <span className={`nav-count ${counts.updates > 0 ? 'alert' : ''}`}>
                 {counts.updates}
               </span>
@@ -174,7 +194,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectFilter('on_kobo')}
             >
               <BookMarked size={16} />
-              <span>On Kobo</span>
+              <span>{t('nav.onKobo')}</span>
               <span className="nav-count">{counts.on_kobo}</span>
             </button>
           </div>
@@ -182,7 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {shelves.length > 0 && (
           <div>
-            <div className="nav-section-label">Shelves</div>
+            <div className="nav-section-label">{t('nav.section.shelves')}</div>
             <div className="nav-list">
               {shelves.map(([shelf, count]) => {
                 const key: NavFilter = `shelf:${shelf}`;
@@ -218,13 +238,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className={`status-dot ${primaryKobo ? 'online' : ''}`} />
             <Tablet size={15} style={{ color: primaryKobo ? 'var(--accent-matcha)' : 'var(--ink-muted)' }} />
             <span className="kobo-card-title">
-              {primaryKobo ? primaryKobo.name : 'No Kobo Connected'}
+              {primaryKobo ? primaryKobo.name : t('kobo.noneConnected')}
             </span>
           </div>
           <div className="kobo-card-meta">
             {primaryKobo
-              ? formatBytes(primaryKobo.freeBytes) || primaryKobo.mountPath
-              : 'Connect Kobo via USB to sync'}
+              ? freeAmt
+                ? t('kobo.freeSpace', { amount: freeAmt })
+                : primaryKobo.mountPath
+              : t('kobo.connectHint')}
           </div>
           {primaryKobo && primaryKobo.hasDatabase && (
             <button
@@ -234,10 +256,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               style={{ width: '100%', marginBottom: 6 }}
               disabled={isSyncingKobo}
               onClick={() => onQuickSyncKoboProgress(primaryKobo.mountPath)}
-              title="Pull reading progress from your connected Kobo into this library"
             >
               <RefreshCw size={12} className={isSyncingKobo ? 'spin' : ''} />
-              {isSyncingKobo ? 'Syncing Progress…' : 'Sync Reading Progress'}
+              {isSyncingKobo ? t('kobo.syncing') : t('kobo.syncProgress')}
             </button>
           )}
           <div className="kobo-card-actions">
@@ -248,18 +269,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               style={{ flex: 1 }}
               onClick={onOpenKobo}
             >
-              {primaryKobo ? 'Manage Kobo' : 'Kobo Setup'}
+              {primaryKobo ? t('kobo.manage') : t('kobo.setup')}
             </button>
             {primaryKobo && (
               <button
                 type="button"
                 id="btn-sidebar-eject"
                 className="btn btn-xs btn-danger"
-                title="Safely Eject Kobo"
+                title={t('koboModal.safeEject')}
                 onClick={() => onQuickEjectKobo(primaryKobo.mountPath)}
               >
                 <ArrowUpFromLine size={13} />
-                Eject
+                {t('kobo.eject')}
               </button>
             )}
           </div>
@@ -272,7 +293,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={onOpenSettings}
         >
           <Settings size={16} />
-          <span>Settings &amp; Import</span>
+          <span>{t('nav.settings')}</span>
         </button>
       </div>
     </aside>

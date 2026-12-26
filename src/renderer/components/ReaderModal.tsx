@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChapterContentView, NovelRecord } from '../../shared/types';
+import { useI18n } from '../i18n/I18nContext';
 
 interface ReaderModalProps {
   novel: NovelRecord;
@@ -26,6 +27,7 @@ export const ReaderModal: React.FC<ReaderModalProps> = ({
   onLoadChapter,
   onMarkReadThrough,
 }) => {
+  const { t } = useI18n();
   const [chapterIndex, setChapterIndex] = useState<number>(initialChapter);
   const [content, setContent] = useState<ChapterContentView | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -73,10 +75,14 @@ export const ReaderModal: React.FC<ReaderModalProps> = ({
         <div className="modal-header">
           <div style={{ minWidth: 0 }}>
             <h2 style={{ fontFamily: 'var(--font-serif)', fontSize: 15 }}>
-              {content?.title || `Chapter ${chapterIndex}`}
+              {content?.title || t('card.chapterShort', { current: chapterIndex })}
             </h2>
             <div className="muted" style={{ fontSize: 12 }}>
-              {novel.customTitle || novel.title} · Ch. {chapterIndex} / {novel.totalRemoteChapters}
+              {novel.customTitle || novel.title} ·{' '}
+              {t('card.chapterProgress', {
+                current: chapterIndex,
+                total: novel.totalRemoteChapters,
+              })}
             </div>
           </div>
 
@@ -85,23 +91,20 @@ export const ReaderModal: React.FC<ReaderModalProps> = ({
               type="button"
               className="btn btn-xs"
               onClick={() => setVertical((v) => !v)}
-              title="Toggle vertical/horizontal reading"
             >
               <AlignLeft size={12} />
-              {vertical ? '縦書き Vertical' : '横書き Horizontal'}
+              {vertical ? t('reader.vertical') : t('reader.horizontal')}
             </button>
 
             <div className="segmented">
               <button
                 type="button"
-                title="Decrease font size"
                 onClick={() => setFontSize((s) => Math.max(13, s - 1))}
               >
                 <Minus size={12} />
               </button>
               <button
                 type="button"
-                title="Increase font size"
                 onClick={() => setFontSize((s) => Math.min(26, s + 1))}
               >
                 <Plus size={12} />
@@ -115,23 +118,20 @@ export const ReaderModal: React.FC<ReaderModalProps> = ({
               onClick={() => onMarkReadThrough(novel.seriesCode, chapterIndex)}
             >
               <CheckCircle2 size={12} />
-              Mark Read Here
+              {t('reader.markReadHere')}
             </button>
 
-            <button type="button" className="icon-btn" aria-label="Close Reader" onClick={onClose}>
+            <button type="button" className="icon-btn" aria-label={t('koboModal.done')} onClick={onClose}>
               <X size={16} />
             </button>
           </div>
         </div>
 
-        <div
-          className={`reader-surface ${vertical ? 'vertical' : ''}`}
-          style={{ fontSize }}
-        >
+        <div className={`reader-surface ${vertical ? 'vertical' : ''}`} style={{ fontSize }}>
           {loading ? (
             <div className="row-gap" style={{ justifyContent: 'center', padding: 40 }}>
               <Loader2 size={20} className="spin" />
-              <span>Loading chapter…</span>
+              <span>{t('reader.loading')}</span>
             </div>
           ) : error ? (
             <div style={{ color: 'var(--accent-vermilion)', padding: 20 }}>{error}</div>
@@ -163,13 +163,13 @@ export const ReaderModal: React.FC<ReaderModalProps> = ({
             onClick={() => prevChapter !== null && setChapterIndex(prevChapter)}
           >
             <ChevronLeft size={14} />
-            Previous Chapter
+            {t('reader.prevChapter')}
           </button>
 
           <span className="muted" style={{ fontSize: 12 }}>
             {novel.currentChapter >= chapterIndex
-              ? `Read (progress at Ch. ${novel.currentChapter})`
-              : `Current progress: Ch. ${novel.currentChapter}`}
+              ? t('reader.readProgress', { chapter: novel.currentChapter })
+              : t('reader.currentProgress', { chapter: novel.currentChapter })}
           </span>
 
           <button
@@ -178,7 +178,7 @@ export const ReaderModal: React.FC<ReaderModalProps> = ({
             disabled={nextChapter === null}
             onClick={() => nextChapter !== null && setChapterIndex(nextChapter)}
           >
-            Next Chapter
+            {t('reader.nextChapter')}
             <ChevronRight size={14} />
           </button>
         </div>
