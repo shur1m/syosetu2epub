@@ -1,6 +1,8 @@
-import React from 'react';
-import { LayoutGrid, List, Plus, RefreshCw, Search } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, LayoutGrid, List, Palette, Plus, RefreshCw, Search } from 'lucide-react';
+import { ThemeMode } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
+import { APP_THEMES } from '../utils/themes';
 
 export type SortKey = 'updated' | 'lastRead' | 'title' | 'author' | 'progress' | 'chapters';
 export type ViewMode = 'grid' | 'list';
@@ -16,6 +18,8 @@ interface TopBarProps {
   onCheckAllUpdates: () => void;
   onOpenAddModal: () => void;
   isDiscoverView: boolean;
+  activeTheme: ThemeMode;
+  onChangeTheme: (theme: ThemeMode) => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -29,8 +33,23 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCheckAllUpdates,
   onOpenAddModal,
   isDiscoverView,
+  activeTheme,
+  onChangeTheme,
 }) => {
   const { language, setLanguage, t } = useI18n();
+  const [showThemeMenu, setShowThemeMenu] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showThemeMenu) return;
+    const onOutside = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setShowThemeMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [showThemeMenu]);
 
   return (
     <header className="topbar">
@@ -90,6 +109,51 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           </>
         )}
+
+        {/* Quick Theme Palette Switcher */}
+        <div className="theme-menu-wrap" ref={themeMenuRef}>
+          <button
+            type="button"
+            id="btn-theme-menu"
+            className="icon-btn"
+            style={{
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-surface)',
+              width: 34,
+              height: 34,
+            }}
+            title={t('topbar.switchTheme')}
+            aria-label={t('topbar.switchTheme')}
+            onClick={() => setShowThemeMenu((v) => !v)}
+          >
+            <Palette size={15} />
+          </button>
+
+          {showThemeMenu && (
+            <div className="theme-popover" role="menu">
+              {APP_THEMES.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  id={`theme-opt-${opt.id}`}
+                  className={`theme-popover-item ${activeTheme === opt.id ? 'active' : ''}`}
+                  onClick={() => {
+                    onChangeTheme(opt.id);
+                    setShowThemeMenu(false);
+                  }}
+                >
+                  <span className="theme-mini-swatches" aria-hidden="true">
+                    {opt.swatches.slice(0, 3).map((hex, i) => (
+                      <span key={i} style={{ background: hex }} />
+                    ))}
+                  </span>
+                  <span style={{ flex: 1 }}>{t(opt.labelKey)}</span>
+                  {activeTheme === opt.id && <Check size={13} />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Instant EN / 日本語 UI Switcher */}
         <div className="lang-toggle" role="group" aria-label={t('topbar.switchLang')}>

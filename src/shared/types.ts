@@ -3,7 +3,7 @@ export type WritingDirection = 'vertical' | 'horizontal';
 export type SpacingMode = 'original' | 'smart' | 'compact';
 export type ExportFormat = 'epub' | 'kepub';
 export type PublicationStatus = 'ongoing' | 'completed' | 'short_story' | 'unknown';
-export type ThemeMode = 'system' | 'light' | 'dark';
+export type ThemeMode = 'system' | 'light' | 'dark' | 'eink' | 'matcha' | 'aizome' | 'sakura';
 export type AppLanguage = 'en' | 'ja';
 export type CoverPalette = 'indigo' | 'vermilion' | 'matcha' | 'sumi' | 'plum' | 'ochre';
 

@@ -9,6 +9,7 @@ import {
   WritingDirection,
 } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
+import { APP_THEMES } from '../utils/themes';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -75,36 +76,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="field">
-                <label>{t('settings.themeLabel')}</label>
-                <select
-                  id="settings-theme-select"
-                  className="select-compact"
-                  value={draft.theme}
-                  onChange={(e) => setDraft({ ...draft, theme: e.target.value as ThemeMode })}
-                >
-                  <option value="system">{t('settings.themeSystem')}</option>
-                  <option value="light">{t('settings.themeLight')}</option>
-                  <option value="dark">{t('settings.themeDark')}</option>
-                </select>
+                <label>{t('settings.delayLabel')}</label>
+                <input
+                  type="number"
+                  min={150}
+                  max={5000}
+                  step={50}
+                  className="input"
+                  value={draft.requestDelayMs}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      requestDelayMs: Math.max(150, parseInt(e.target.value, 10) || 450),
+                    })
+                  }
+                />
               </div>
             </div>
 
             <div className="field">
-              <label>{t('settings.delayLabel')}</label>
-              <input
-                type="number"
-                min={150}
-                max={5000}
-                step={50}
-                className="input"
-                value={draft.requestDelayMs}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    requestDelayMs: Math.max(150, parseInt(e.target.value, 10) || 450),
-                  })
-                }
-              />
+              <label>{t('settings.themeLabel')}</label>
+              <div className="theme-picker-grid">
+                {APP_THEMES.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`theme-swatch-card ${draft.theme === opt.id ? 'active' : ''}`}
+                    onClick={() => setDraft({ ...draft, theme: opt.id as ThemeMode })}
+                  >
+                    <div className="theme-bar-strip">
+                      {opt.swatches.map((hex, idx) => (
+                        <span key={idx} style={{ background: hex }} />
+                      ))}
+                    </div>
+                    <span style={{ fontSize: 12, fontWeight: 600 }}>{t(opt.labelKey)}</span>
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="field">

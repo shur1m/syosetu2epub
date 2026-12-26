@@ -9,6 +9,7 @@ import {
   ExportFormat,
   KoboDevice,
   NovelRecord,
+  ThemeMode,
 } from '../shared/types';
 import { getDesktopApi } from './api/client';
 import { AddNovelModal } from './components/AddNovelModal';
@@ -74,6 +75,19 @@ export const App: React.FC = () => {
       setSettings((prev) => (prev ? { ...prev, language: nextLang } : prev));
       try {
         const updated = await api.updateSettings({ language: nextLang });
+        setSettings(updated);
+      } catch {
+        // ignore
+      }
+    },
+    [api]
+  );
+
+  const handleThemeChange = useCallback(
+    async (nextTheme: ThemeMode) => {
+      setSettings((prev) => (prev ? { ...prev, theme: nextTheme } : prev));
+      try {
+        const updated = await api.updateSettings({ theme: nextTheme });
         setSettings(updated);
       } catch {
         // ignore
@@ -189,10 +203,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     const theme = settings?.theme || 'system';
     const apply = () => {
-      const dark =
-        theme === 'dark' ||
-        (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      if (theme === 'system') {
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      } else {
+        document.documentElement.setAttribute('data-theme', theme);
+      }
     };
     apply();
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -469,6 +485,8 @@ export const App: React.FC = () => {
             onCheckAllUpdates={handleCheckAllUpdates}
             onOpenAddModal={() => setShowAddModal(true)}
             isDiscoverView={isDiscoverView}
+            activeTheme={settings?.theme || 'system'}
+            onChangeTheme={handleThemeChange}
           />
 
           <div className="workspace-body">
