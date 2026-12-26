@@ -640,12 +640,23 @@ export class KoboService {
           explicitFormat ||
           (settings.koboPreferKepub ? 'kepub' : novel.buildOptions.preferredFormat || 'epub');
 
-        // Ensure freshly built ebook exists
+        // Ensure freshly built ebook exists (also rebuild if cover, title, or format options changed)
         let sourcePath = format === 'kepub' ? novel.kepubPath : novel.epubPath;
+        const sourceExists = Boolean(sourcePath && fs.existsSync(sourcePath));
+        const coverNewerThanBuild = Boolean(
+          sourceExists &&
+            novel.coverPath &&
+            fs.existsSync(novel.coverPath) &&
+            fs.statSync(novel.coverPath).mtimeMs > fs.statSync(sourcePath!).mtimeMs
+        );
+        const metaUpdatedSinceBuild = Boolean(
+          !novel.lastBuiltAt || novel.updatedAt > novel.lastBuiltAt
+        );
         const needsRebuild =
-          !sourcePath ||
-          !fs.existsSync(sourcePath) ||
-          novel.builtChapters < novel.cachedChapters;
+          !sourceExists ||
+          novel.builtChapters < novel.cachedChapters ||
+          coverNewerThanBuild ||
+          metaUpdatedSinceBuild;
 
         if (needsRebuild) {
           const built = await buildEbook({

@@ -333,4 +333,75 @@ describe('KoboService', () => {
     expect(honzuki.readingPercent).toBe(45);
     expect(honzuki.readingStatus).toBe('reading');
   });
+
+  it('automatically rebuilds and packages a newly set book cover into the KEPUB sent to Kobo', async () => {
+    const { default: JSZip } = await import('jszip');
+    const appDir = makeTempDir();
+    const fakeKoboMount = makeTempDir();
+    fs.mkdirSync(path.join(fakeKoboMount, '.kobo'), { recursive: true });
+
+    const store = new LibraryStore(appDir);
+    store.updateSettings({
+      koboCustomMountPath: fakeKoboMount,
+      koboPreferKepub: true,
+    });
+
+    const paths = store.getLibraryPaths();
+    const ch1Path = getChapterCachePath(paths, 'n7777cc', 1);
+    fs.mkdirSync(path.dirname(ch1Path), { recursive: true });
+    fs.writeFileSync(
+      ch1Path,
+      '<h1 class="p-novel__title">第1話</h1><div class="js-novel-text"><p>表紙テスト本文</p></div>'
+    );
+
+    const now = new Date().toISOString();
+    store.upsertNovel({
+      seriesCode: 'n7777cc',
+      sourceSite: 'ncode',
+      url: 'https://ncode.syosetu.com/n7777cc/',
+      title: '表紙埋め込みテスト',
+      author: '著者',
+      synopsis: '',
+      tags: [],
+      shelves: [],
+      publicationStatus: 'completed',
+      isShortStory: false,
+      totalRemoteChapters: 1,
+      cachedChapters: 1,
+      builtChapters: 0,
+      chapters: [{ index: 1, title: '第1話', cached: true }],
+      readingStatus: 'unread',
+      currentChapter: 0,
+      readingPercent: 0,
+      notes: '',
+      coverPalette: 'indigo',
+      buildOptions: createDefaultBuildOptions(store.getSettings()),
+      addedAt: now,
+      updatedAt: now,
+    });
+
+    const koboService = new KoboService(store);
+
+    // First send without cover
+    const firstSend = await koboService.sendToKobo(['n7777cc'], fakeKoboMount);
+    const firstZip = await JSZip.loadAsync(fs.readFileSync(firstSend.sent[0].destinationPath));
+    expect(firstZip.file('OEBPS/cover.xhtml')).toBeNull();
+
+    // Now set a cover image AFTER the ebook was already built (without manual rebuild)
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const coverPath = path.join(paths.coversDir, 'n7777cc.png');
+    fs.writeFileSync(coverPath, Buffer.from(pngBase64, 'base64'));
+    await new Promise((r) => setTimeout(r, 15));
+    store.patchNovel('n7777cc', { coverPath });
+
+    // Resend to Kobo — should automatically rebuild with the new cover embedded!
+    const secondSend = await koboService.sendToKobo(['n7777cc'], fakeKoboMount);
+    const secondZip = await JSZip.loadAsync(fs.readFileSync(secondSend.sent[0].destinationPath));
+    expect(secondZip.file('OEBPS/cover.xhtml')).not.toBeNull();
+    expect(secondZip.file('OEBPS/images/cover.png')).not.toBeNull();
+    const opf = await secondZip.file('OEBPS/content.opf')!.async('string');
+    expect(opf).toContain('properties="cover-image"');
+    expect(opf).toContain('<meta name="cover" content="cover-image" />');
+  });
 });
