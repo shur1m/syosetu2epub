@@ -9,6 +9,7 @@ import {
   FolderHeart,
   Library,
   PauseCircle,
+  RefreshCw,
   Settings,
   Tablet,
 } from 'lucide-react';
@@ -30,6 +31,8 @@ interface SidebarProps {
   onSelectFilter: (filter: NavFilter) => void;
   koboDevices: KoboDevice[];
   onOpenKobo: () => void;
+  onQuickSyncKoboProgress: (mountPath: string) => void;
+  isSyncingKobo: boolean;
   onQuickEjectKobo: (mountPath: string) => void;
   onOpenSettings: () => void;
   isMac: boolean;
@@ -49,6 +52,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectFilter,
   koboDevices,
   onOpenKobo,
+  onQuickSyncKoboProgress,
+  isSyncingKobo,
   onQuickEjectKobo,
   onOpenSettings,
   isMac,
@@ -221,6 +226,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ? formatBytes(primaryKobo.freeBytes) || primaryKobo.mountPath
               : 'Connect Kobo via USB to sync'}
           </div>
+          {primaryKobo && primaryKobo.hasDatabase && (
+            <button
+              type="button"
+              id="btn-sidebar-sync-kobo"
+              className="btn btn-xs btn-primary"
+              style={{ width: '100%', marginBottom: 6 }}
+              disabled={isSyncingKobo}
+              onClick={() => onQuickSyncKoboProgress(primaryKobo.mountPath)}
+              title="Pull reading progress from your connected Kobo into this library"
+            >
+              <RefreshCw size={12} className={isSyncingKobo ? 'spin' : ''} />
+              {isSyncingKobo ? 'Syncing Progress…' : 'Sync Reading Progress'}
+            </button>
+          )}
           <div className="kobo-card-actions">
             <button
               type="button"

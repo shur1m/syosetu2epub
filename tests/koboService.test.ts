@@ -3,7 +3,11 @@ import os from 'os';
 import path from 'path';
 import initSqlJs from 'sql.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { formatKoboSubfolder, KoboService } from '../src/main/services/koboService';
+import {
+  extractChapterFromBookmark,
+  formatKoboSubfolder,
+  KoboService,
+} from '../src/main/services/koboService';
 import { createDefaultBuildOptions, LibraryStore } from '../src/main/services/libraryStore';
 import { getChapterCachePath } from '../src/main/services/paths';
 import { NovelRecord } from '../src/shared/types';
@@ -38,6 +42,35 @@ describe('KoboService', () => {
     expect(formatKoboSubfolder('{shelf}/{code}', novel)).toBe('Sci-Fi/n1234ab');
   });
 
+  it('extracts exact chapter numbers from KEPUB, standard EPUB, legacy CLI EPUB, and chapter title bookmarks', () => {
+    expect(
+      extractChapterFromBookmark(
+        'file:///mnt/onboard/Syosetu/Book.kepub.epub!!OEBPS/ch_142.xhtml#kobo.12.3'
+      )
+    ).toBe(142);
+
+    expect(
+      extractChapterFromBookmark('file:///mnt/onboard/LegacyBook.epub#(8)OEBPS/37.xhtml')
+    ).toBe(37);
+
+    const mockNovel = {
+      chapters: [
+        { index: 1, title: 'プロローグ', cached: true },
+        { index: 2, title: '第2話　旅の始まり', cached: true },
+      ],
+    } as NovelRecord;
+    const chapterTitles = new Map([
+      ['file:///mnt/onboard/Other.epub!!Text/section_b.xhtml', '第2話 旅の始まり'],
+    ]);
+    expect(
+      extractChapterFromBookmark(
+        'file:///mnt/onboard/Other.epub!!Text/section_b.xhtml#p1',
+        mockNovel,
+        chapterTitles
+      )
+    ).toBe(2);
+  });
+
   it('detects a mounted Kobo volume, transfers KEPUB cleanly, and syncs reading progress from KoboReader.sqlite', async () => {
     const appDir = makeTempDir();
     const fakeKoboMount = makeTempDir();
@@ -62,8 +95,14 @@ describe('KoboService', () => {
     const ch1Path = getChapterCachePath(paths, 'n5555kk', 1);
     const ch2Path = getChapterCachePath(paths, 'n5555kk', 2);
     fs.mkdirSync(path.dirname(ch1Path), { recursive: true });
-    fs.writeFileSync(ch1Path, '<h1 class="p-novel__title">第1話</h1><div class="js-novel-text"><p>テスト本文1</p></div>');
-    fs.writeFileSync(ch2Path, '<h1 class="p-novel__title">第2話</h1><div class="js-novel-text"><p>テスト本文2</p></div>');
+    fs.writeFileSync(
+      ch1Path,
+      '<h1 class="p-novel__title">第1話</h1><div class="js-novel-text"><p>テスト本文1</p></div>'
+    );
+    fs.writeFileSync(
+      ch2Path,
+      '<h1 class="p-novel__title">第2話</h1><div class="js-novel-text"><p>テスト本文2</p></div>'
+    );
 
     const now = new Date().toISOString();
     store.upsertNovel({
@@ -126,15 +165,18 @@ describe('KoboService', () => {
         ___PercentRead INTEGER,
         ReadStatus INTEGER,
         DateLastRead TEXT,
-        TimeSpentReading INTEGER
+        TimeSpentReading INTEGER,
+        ChapterIDBookmarked TEXT,
+        IsDownloaded TEXT
       );
     `);
     db.run(
-      `INSERT INTO content VALUES (?, '6', ?, ?, 50, 1, '2026-12-26T18:00:00Z', 1200)`,
+      `INSERT INTO content VALUES (?, '6', ?, ?, 50, 1, '2026-12-26T18:00:00Z', 1200, ?, 'true')`,
       [
         `file:///mnt/onboard/${encodeURI(afterSend.koboSync!.filePath)}`,
         'コボ同期テスト物語',
         'テスト著者',
+        `file:///mnt/onboard/${encodeURI(afterSend.koboSync!.filePath)}!!OEBPS/ch_1.xhtml#kobo.2.1`,
       ]
     );
     fs.writeFileSync(path.join(koboDotDir, 'KoboReader.sqlite'), Buffer.from(db.export()));
@@ -145,6 +187,7 @@ describe('KoboService', () => {
     expect(syncRes.matchedBooks).toBe(1);
     expect(syncRes.updatedNovels).toHaveLength(1);
     expect(syncRes.updatedNovels[0].newPercent).toBe(50);
+    expect(syncRes.updatedNovels[0].newChapter).toBe(1);
 
     const afterSync = store.getNovel('n5555kk')!;
     expect(afterSync.readingPercent).toBe(50);
@@ -154,5 +197,140 @@ describe('KoboService', () => {
     // 5. Eject custom mount safely
     const ejectRes = await koboService.ejectDevice(fakeKoboMount);
     expect(ejectRes.success).toBe(true);
+  });
+
+  it('syncs pre-existing Kobo books via NFKC title matching, prefers most recently read duplicate, and preserves app progress over untouched Kobo copies', async () => {
+    const appDir = makeTempDir();
+    const fakeKoboMount = makeTempDir();
+    const koboDotDir = path.join(fakeKoboMount, '.kobo');
+    fs.mkdirSync(koboDotDir, { recursive: true });
+
+    const store = new LibraryStore(appDir);
+    const now = new Date().toISOString();
+
+    // Book 1: Never sent from this app (no koboSync), fullwidth Japanese title in library
+    store.upsertNovel({
+      seriesCode: 'n2267be',
+      sourceSite: 'ncode',
+      url: 'https://ncode.syosetu.com/n2267be/',
+      title: 'Ｒｅ：ゼロから始める異世界生活',
+      author: '鼠色猫',
+      synopsis: '',
+      tags: [],
+      shelves: [],
+      publicationStatus: 'ongoing',
+      isShortStory: false,
+      totalRemoteChapters: 100,
+      cachedChapters: 100,
+      builtChapters: 100,
+      chapters: Array.from({ length: 100 }, (_, i) => ({
+        index: i + 1,
+        title: `第${i + 1}話`,
+        cached: true,
+      })),
+      readingStatus: 'unread',
+      currentChapter: 0,
+      readingPercent: 0,
+      notes: '',
+      coverPalette: 'vermilion',
+      buildOptions: createDefaultBuildOptions(store.getSettings()),
+      addedAt: now,
+      updatedAt: now,
+    });
+
+    // Book 2: Already has progress in desktop app, untouched copy on Kobo should NOT reset it to 0
+    store.upsertNovel({
+      seriesCode: 'n4830bu',
+      sourceSite: 'ncode',
+      url: 'https://ncode.syosetu.com/n4830bu/',
+      title: '本好きの下剋上',
+      author: '香月美夜',
+      synopsis: '',
+      tags: [],
+      shelves: [],
+      publicationStatus: 'completed',
+      isShortStory: false,
+      totalRemoteChapters: 100,
+      cachedChapters: 100,
+      builtChapters: 100,
+      chapters: Array.from({ length: 100 }, (_, i) => ({
+        index: i + 1,
+        title: `第${i + 1}話`,
+        cached: true,
+      })),
+      readingStatus: 'reading',
+      currentChapter: 45,
+      readingPercent: 45,
+      notes: '',
+      coverPalette: 'indigo',
+      buildOptions: createDefaultBuildOptions(store.getSettings()),
+      addedAt: now,
+      updatedAt: now,
+    });
+
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    db.run(`
+      CREATE TABLE content (
+        ContentID TEXT PRIMARY KEY,
+        ContentType TEXT,
+        Title TEXT,
+        Attribution TEXT,
+        ___PercentRead INTEGER,
+        ReadStatus INTEGER,
+        DateLastRead TEXT,
+        TimeSpentReading INTEGER,
+        ChapterIDBookmarked TEXT,
+        IsDownloaded TEXT
+      );
+    `);
+
+    // Older copy of Re:Zero (halfwidth "Re:ゼロ") at chapter 20
+    db.run(
+      `INSERT INTO content VALUES (?, '6', ?, ?, 20, 1, '2026-10-01T10:00:00Z', 600, ?, 'true')`,
+      [
+        'file:///mnt/onboard/OldBooks/ReZero.epub',
+        'Re:ゼロから始める異世界生活',
+        '鼠色猫',
+        'file:///mnt/onboard/OldBooks/ReZero.epub#(4)OEBPS/20.xhtml',
+      ]
+    );
+    // Newer copy of Re:Zero read more recently at exact chapter 73
+    db.run(
+      `INSERT INTO content VALUES (?, '6', ?, ?, 71, 1, '2026-12-25T21:00:00Z', 4200, ?, 'true')`,
+      [
+        'file:///mnt/onboard/Calibre/ReZero.kepub.epub',
+        'Re:ゼロから始める異世界生活',
+        '鼠色猫',
+        'file:///mnt/onboard/Calibre/ReZero.kepub.epub!!OEBPS/ch_73.xhtml#kobo.9.1',
+      ]
+    );
+    // Untouched/unread copy of Honzuki on Kobo
+    db.run(
+      `INSERT INTO content VALUES (?, '6', ?, ?, 0, 0, NULL, 0, NULL, 'true')`,
+      ['file:///mnt/onboard/Syosetu/本好きの下剋上.epub', '本好きの下剋上', '香月美夜']
+    );
+
+    fs.writeFileSync(path.join(koboDotDir, 'KoboReader.sqlite'), Buffer.from(db.export()));
+    db.close();
+
+    const koboService = new KoboService(store);
+    const res = await koboService.syncProgressFromKobo(fakeKoboMount);
+
+    expect(res.matchedBooks).toBe(2);
+    expect(res.updatedNovels).toHaveLength(1);
+    expect(res.updatedNovels[0].seriesCode).toBe('n2267be');
+    expect(res.updatedNovels[0].newChapter).toBe(73);
+
+    const rezero = store.getNovel('n2267be')!;
+    expect(rezero.currentChapter).toBe(73);
+    expect(rezero.readingPercent).toBe(71);
+    expect(rezero.readingStatus).toBe('reading');
+
+    // Honzuki kept its desktop reading progress (Ch. 45 / 45%)
+    const honzuki = store.getNovel('n4830bu')!;
+    expect(honzuki.currentChapter).toBe(45);
+    expect(honzuki.readingPercent).toBe(45);
+    expect(honzuki.readingStatus).toBe('reading');
   });
 });

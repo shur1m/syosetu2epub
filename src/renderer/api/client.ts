@@ -499,6 +499,8 @@ function createBrowserPreviewApi(): DesktopAPI {
         percentRead: 64,
         readStatus: 1,
         dateLastRead: new Date().toISOString(),
+        chapterIdBookmarked: 'file:///mnt/onboard/Syosetu/香月美夜/本好きの下剋上.kepub.epub!!OEBPS/ch_433.xhtml#kobo.4.1',
+        detectedChapter: 433,
         matchedSeriesCode: 'n4830bu',
       },
       {
@@ -508,6 +510,8 @@ function createBrowserPreviewApi(): DesktopAPI {
         percentRead: 95,
         readStatus: 1,
         dateLastRead: new Date().toISOString(),
+        chapterIdBookmarked: 'file:///mnt/onboard/Syosetu/鼠色猫/ReZero.kepub.epub!!OEBPS/ch_610.xhtml#kobo.8.2',
+        detectedChapter: 610,
         matchedSeriesCode: 'n2267be',
       },
     ],
@@ -540,6 +544,10 @@ function createBrowserPreviewApi(): DesktopAPI {
       if (idx >= 0) {
         novels[idx] = { ...novels[idx], readingPercent: 64, currentChapter: 433 };
       }
+      const idx2 = novels.findIndex((n) => n.seriesCode === 'n2267be');
+      if (idx2 >= 0) {
+        novels[idx2] = { ...novels[idx2], readingPercent: 95, currentChapter: 610 };
+      }
       notifyLib();
       return {
         updatedNovels: [
@@ -549,6 +557,14 @@ function createBrowserPreviewApi(): DesktopAPI {
             previousPercent: 61,
             newPercent: 64,
             newChapter: 433,
+            newStatus: 'reading',
+          },
+          {
+            seriesCode: 'n2267be',
+            title: 'Ｒｅ：ゼロから始める異世界生活',
+            previousPercent: 92,
+            newPercent: 95,
+            newChapter: 610,
             newStatus: 'reading',
           },
         ],
@@ -589,6 +605,7 @@ function createBrowserPreviewApi(): DesktopAPI {
       koboListeners.add(cb);
       return () => koboListeners.delete(cb);
     },
+    onKoboProgressSynced: () => () => {},
   };
 }
 

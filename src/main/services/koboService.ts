@@ -58,6 +58,42 @@ async function getSqlJs(): Promise<SqlJsStatic> {
   return sqlJsPromise;
 }
 
+export function extractChapterFromBookmark(
+  chapterIdBookmarked?: string,
+  novel?: NovelRecord,
+  chapterTitleById?: Map<string, string>
+): number | undefined {
+  if (!chapterIdBookmarked) return undefined;
+  const raw = chapterIdBookmarked.trim();
+  if (!raw) return undefined;
+
+  // Match Syosetu2EPUB desktop (OEBPS/ch_42.xhtml) and legacy Python CLI (OEBPS/42.xhtml)
+  // Also handles KEPUB (!!OEBPS/ch_42.xhtml#kobo.5.1) and EPUB (#(12)OEBPS/ch_42.xhtml)
+  const fileMatch = /(?:^|[!/#(])(?:OEBPS\/|Text\/)?(?:ch_|chapter[_-]?)?(\d+)\.x?html?(?:$|[#?])/i.exec(
+    raw
+  );
+  if (fileMatch) {
+    const parsed = Number(fileMatch[1]);
+    if (Number.isInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+
+  // Fallback: match Kobo chapter row Title against novel.chapters
+  if (novel && chapterTitleById && novel.chapters.length > 0) {
+    const baseId = raw.split('#')[0];
+    const koboChTitle = chapterTitleById.get(raw) || chapterTitleById.get(baseId);
+    if (koboChTitle) {
+      const norm = (s: string) => s.normalize('NFKC').replace(/[\s\u3000]+/g, '').toLowerCase();
+      const target = norm(koboChTitle);
+      const found = novel.chapters.find((c) => norm(c.title) === target);
+      if (found) return found.index;
+    }
+  }
+
+  return undefined;
+}
+
 export function formatKoboSubfolder(template: string, novel: NovelRecord): string {
   const cleanedTemplate = (template || 'Syosetu').trim();
   const rendered = cleanedTemplate
@@ -241,14 +277,41 @@ export class KoboService {
         availableCols.has('ReadStatus') ? 'ReadStatus' : '0 AS ReadStatus',
         availableCols.has('DateLastRead') ? 'DateLastRead' : 'NULL AS DateLastRead',
         availableCols.has('TimeSpentReading') ? 'TimeSpentReading' : '0 AS TimeSpentReading',
+        availableCols.has('ChapterIDBookmarked')
+          ? 'ChapterIDBookmarked'
+          : 'NULL AS ChapterIDBookmarked',
       ];
 
-      const whereClause = availableCols.has('ContentType')
-        ? "WHERE ContentType = '6' OR ContentType = 6"
-        : '';
+      const whereParts: string[] = [];
+      if (availableCols.has('ContentType')) {
+        whereParts.push("(ContentType = '6' OR ContentType = 6)");
+      }
+      if (availableCols.has('IsDownloaded')) {
+        whereParts.push("(IsDownloaded IS NULL OR IsDownloaded = 'true' OR IsDownloaded = 1)");
+      }
+      const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
 
       const res = db.exec(`SELECT ${selectCols.join(', ')} FROM content ${whereClause}`);
       if (res.length === 0) return [];
+
+      // Optional chapter title lookup map (ContentType = 9 / 899) for non-standard chapter filenames
+      const chapterTitleById = new Map<string, string>();
+      if (availableCols.has('ContentType')) {
+        try {
+          const chRes = db.exec(
+            "SELECT ContentID, Title FROM content WHERE ContentType = '9' OR ContentType = 9 OR ContentType = '899' OR ContentType = 899"
+          );
+          if (chRes.length > 0) {
+            for (const chRow of chRes[0].values) {
+              const cid = String(chRow[0] || '');
+              const ctitle = String(chRow[1] || '').trim();
+              if (cid && ctitle) chapterTitleById.set(cid, ctitle);
+            }
+          }
+        } catch {
+          // ignore if chapter rows are unavailable
+        }
+      }
 
       const library = this.store.listNovels();
       const entries: KoboBookEntry[] = [];
@@ -261,13 +324,23 @@ export class KoboService {
         const readStatus = Number(row[4] || 0);
         const dateLastRead = row[5] ? String(row[5]) : undefined;
         const timeSpentSeconds = row[6] ? Number(row[6]) : undefined;
+        const chapterIdBookmarked = row[7] ? String(row[7]) : undefined;
 
         let filePath: string | undefined;
         if (contentId.startsWith('file:///mnt/onboard/')) {
-          filePath = decodeURIComponent(contentId.replace('file:///mnt/onboard/', ''));
+          try {
+            filePath = decodeURIComponent(contentId.replace('file:///mnt/onboard/', ''));
+          } catch {
+            filePath = contentId.replace('file:///mnt/onboard/', '');
+          }
         }
 
-        const matched = this.matchNovel(library, { title, author, filePath });
+        const matched = this.matchNovel(library, { contentId, title, author, filePath });
+        const detectedChapter = extractChapterFromBookmark(
+          chapterIdBookmarked,
+          matched,
+          chapterTitleById
+        );
 
         entries.push({
           contentId,
@@ -277,6 +350,8 @@ export class KoboService {
           readStatus,
           dateLastRead,
           timeSpentSeconds,
+          chapterIdBookmarked,
+          detectedChapter,
           filePath,
           matchedSeriesCode: matched?.seriesCode,
         });
@@ -290,11 +365,17 @@ export class KoboService {
 
   private matchNovel(
     library: NovelRecord[],
-    koboBook: { title: string; author: string; filePath?: string }
+    koboBook: { contentId?: string; title: string; author: string; filePath?: string }
   ): NovelRecord | undefined {
-    const norm = (s: string) => s.toLowerCase().replace(/[\s\u3000\-_]+/g, '');
+    const norm = (s: string) =>
+      s
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[\s\u3000\-_~～〜:：!！?？「」『』【】()（）\[\]・.,。、/\\]+/g, '');
+
     const kTitle = norm(koboBook.title);
     const kPath = koboBook.filePath ? koboBook.filePath.replace(/\\/g, '/').toLowerCase() : '';
+    const kCid = (koboBook.contentId || '').toLowerCase();
 
     // 1. Direct synced relative path match
     if (kPath) {
@@ -304,7 +385,17 @@ export class KoboService {
       if (byPath) return byPath;
     }
 
-    // 2. Exact normalized title match
+    // 2. Series code embedded in ContentID or filePath (e.g., n4830bu)
+    if (kPath || kCid) {
+      const byCode = library.find((n) => {
+        const code = n.seriesCode.toLowerCase();
+        const re = new RegExp(`(^|[^a-z0-9])${code}([^a-z0-9]|$)`);
+        return re.test(kPath) || re.test(kCid);
+      });
+      if (byCode) return byCode;
+    }
+
+    // 3. Exact NFKC-normalized title match (handles fullwidth vs halfwidth, punctuation differences)
     if (kTitle) {
       const byTitle = library.find(
         (n) => norm(n.customTitle || n.title) === kTitle || norm(n.title) === kTitle
@@ -312,17 +403,42 @@ export class KoboService {
       if (byTitle) return byTitle;
     }
 
-    // 3. Filename basename match
+    // 4. Filename basename match (supports books sideloaded via legacy CLI or Calibre)
     if (kPath) {
       const base = path
         .basename(kPath)
         .replace(/\.kepub\.epub$/i, '')
-        .replace(/\.epub$/i, '');
+        .replace(/\.epub$/i, '')
+        // Strip trailing " - Author" pattern common in Calibre exports
+        .replace(/\s*-\s*[^-]+$/, (m) => (koboBook.author && m.includes(koboBook.author) ? '' : m));
       const normBase = norm(base);
-      const byFile = library.find(
-        (n) => norm(sanitizeFilename(n.customTitle || n.title)) === normBase
-      );
-      if (byFile) return byFile;
+      if (normBase.length >= 4) {
+        const byFile = library.find((n) => {
+          const nCustom = norm(sanitizeFilename(n.customTitle || n.title));
+          const nOrig = norm(sanitizeFilename(n.title));
+          return (
+            nCustom === normBase ||
+            nOrig === normBase ||
+            (normBase.length >= 10 && (nCustom.startsWith(normBase) || normBase.startsWith(nCustom)))
+          );
+        });
+        if (byFile) return byFile;
+      }
+    }
+
+    // 5. Prefix match on long Japanese titles (e.g., subtitle trimmed on Kobo)
+    if (kTitle.length >= 10) {
+      const byPrefix = library.find((n) => {
+        const nTitle = norm(n.title);
+        const nCustom = norm(n.customTitle || n.title);
+        return (
+          nTitle.startsWith(kTitle) ||
+          kTitle.startsWith(nTitle) ||
+          nCustom.startsWith(kTitle) ||
+          kTitle.startsWith(nCustom)
+        );
+      });
+      if (byPrefix) return byPrefix;
     }
 
     return undefined;
@@ -331,63 +447,154 @@ export class KoboService {
   public async syncProgressFromKobo(mountPath: string): Promise<KoboProgressSyncResult> {
     const koboBooks = await this.readKoboBooks(mountPath);
     const updatedNovels: KoboProgressSyncResult['updatedNovels'] = [];
-    let matchedBooks = 0;
 
+    // Group by matchedSeriesCode and pick the most relevant / most recently read Kobo entry
+    const bestBySeries = new Map<string, KoboBookEntry>();
     for (const entry of koboBooks) {
       if (!entry.matchedSeriesCode) continue;
-      matchedBooks += 1;
-
       const novel = this.store.getNovel(entry.matchedSeriesCode);
+      const existing = bestBySeries.get(entry.matchedSeriesCode);
+      if (!existing) {
+        bestBySeries.set(entry.matchedSeriesCode, entry);
+      } else {
+        const score = (e: KoboBookEntry): number => {
+          let s = 0;
+          if (e.dateLastRead) s += 1000;
+          if (e.readStatus === 2) s += 300;
+          else if (e.readStatus === 1) s += 200;
+          if (e.percentRead > 0) s += e.percentRead;
+          if (e.detectedChapter) s += 50;
+          if (
+            novel?.koboSync?.filePath &&
+            e.filePath &&
+            e.filePath.toLowerCase() === novel.koboSync.filePath.toLowerCase()
+          ) {
+            s += 40;
+          }
+          return s;
+        };
+
+        const existingDate = existing.dateLastRead || '';
+        const candidateDate = entry.dateLastRead || '';
+        if (
+          (candidateDate && existingDate && candidateDate > existingDate) ||
+          (!candidateDate && !existingDate && score(entry) > score(existing)) ||
+          (candidateDate && !existingDate)
+        ) {
+          bestBySeries.set(entry.matchedSeriesCode, entry);
+        }
+      }
+    }
+
+    const matchedBooks = bestBySeries.size;
+
+    for (const [seriesCode, entry] of bestBySeries.entries()) {
+      const novel = this.store.getNovel(seriesCode);
       if (!novel) continue;
 
       const prevPercent = novel.readingPercent;
-      const denom = Math.max(novel.builtChapters || novel.cachedChapters, novel.totalRemoteChapters, 1);
+      const prevChapter = novel.currentChapter;
+      const koboHasProgress =
+        entry.readStatus > 0 ||
+        entry.percentRead > 0 ||
+        Boolean(entry.dateLastRead) ||
+        Boolean(entry.detectedChapter && entry.detectedChapter > 0);
 
-      let newStatus: ReadingStatus = novel.readingStatus;
-      let newPercent = entry.percentRead;
-      if (entry.readStatus === 2 || entry.percentRead >= 99) {
-        newPercent = 100;
-        newStatus =
-          novel.publicationStatus === 'ongoing' && novel.totalRemoteChapters > novel.cachedChapters
-            ? 'reading'
-            : 'completed';
-      } else if (entry.readStatus === 1 || entry.percentRead > 0) {
-        newStatus = 'reading';
+      // Use syncedChapters if available when estimating from %, otherwise cached/remote chapters
+      const koboTotalChapters = Math.max(
+        novel.koboSync?.syncedChapters || 0,
+        novel.builtChapters || 0,
+        novel.cachedChapters || 0,
+        novel.totalRemoteChapters || 0,
+        1
+      );
+      const libraryTotalChapters = Math.max(novel.cachedChapters, novel.totalRemoteChapters, 1);
+
+      // Don't wipe out existing desktop reading progress if the Kobo copy is completely untouched/unread
+      if (!koboHasProgress && (novel.currentChapter > 0 || novel.readingPercent > 0)) {
+        this.store.patchNovel(novel.seriesCode, {
+          koboSync: {
+            filePath: entry.filePath || novel.koboSync?.filePath || '',
+            format: entry.filePath?.endsWith('.kepub.epub')
+              ? 'kepub'
+              : novel.koboSync?.format || 'epub',
+            syncedAt: novel.koboSync?.syncedAt || new Date().toISOString(),
+            syncedChapters:
+              novel.koboSync?.syncedChapters || novel.builtChapters || novel.cachedChapters,
+            koboPercentRead: entry.percentRead,
+            koboReadStatus: entry.readStatus,
+            koboDateLastRead: entry.dateLastRead,
+          },
+        });
+        continue;
       }
 
-      const estimatedChapter = Math.min(
-        denom,
-        Math.max(0, Math.round((newPercent / 100) * denom))
-      );
+      let newStatus: ReadingStatus = novel.readingStatus;
+      let newChapter = novel.currentChapter;
+      let newPercent = entry.percentRead;
 
-      const shouldUpdateProgress =
-        newPercent !== novel.readingPercent ||
-        newStatus !== novel.readingStatus ||
-        (entry.dateLastRead && entry.dateLastRead !== novel.koboSync?.koboDateLastRead);
+      if (entry.readStatus === 2 || entry.percentRead >= 99) {
+        newChapter = entry.detectedChapter
+          ? Math.max(entry.detectedChapter, koboTotalChapters)
+          : koboTotalChapters;
+        newPercent = Math.min(100, Math.round((newChapter / libraryTotalChapters) * 100));
+        newStatus =
+          novel.publicationStatus === 'ongoing' && novel.totalRemoteChapters > newChapter
+            ? 'reading'
+            : 'completed';
+      } else {
+        if (entry.detectedChapter && entry.detectedChapter > 0) {
+          newChapter = Math.min(libraryTotalChapters, entry.detectedChapter);
+          newPercent =
+            entry.percentRead > 0 && koboTotalChapters === libraryTotalChapters
+              ? entry.percentRead
+              : Math.min(100, Math.round((newChapter / libraryTotalChapters) * 100));
+        } else {
+          newChapter = Math.min(
+            libraryTotalChapters,
+            Math.max(0, Math.round((entry.percentRead / 100) * koboTotalChapters))
+          );
+          newPercent =
+            koboTotalChapters === libraryTotalChapters
+              ? entry.percentRead
+              : Math.min(100, Math.round((newChapter / libraryTotalChapters) * 100));
+        }
+        if (entry.readStatus === 1 || newPercent > 0 || newChapter > 0) {
+          newStatus = 'reading';
+        }
+      }
+
+      const progressChanged =
+        newPercent !== prevPercent ||
+        newChapter !== prevChapter ||
+        newStatus !== novel.readingStatus;
 
       this.store.patchNovel(novel.seriesCode, {
         readingPercent: newPercent,
-        currentChapter: estimatedChapter,
+        currentChapter: newChapter,
         readingStatus: newStatus,
         lastReadAt: entry.dateLastRead || novel.lastReadAt || new Date().toISOString(),
         koboSync: {
           filePath: entry.filePath || novel.koboSync?.filePath || '',
-          format: entry.filePath?.endsWith('.kepub.epub') ? 'kepub' : novel.koboSync?.format || 'epub',
+          format: entry.filePath?.endsWith('.kepub.epub')
+            ? 'kepub'
+            : novel.koboSync?.format || 'epub',
           syncedAt: novel.koboSync?.syncedAt || new Date().toISOString(),
-          syncedChapters: novel.koboSync?.syncedChapters || novel.builtChapters || novel.cachedChapters,
+          syncedChapters:
+            novel.koboSync?.syncedChapters || novel.builtChapters || novel.cachedChapters,
           koboPercentRead: entry.percentRead,
           koboReadStatus: entry.readStatus,
           koboDateLastRead: entry.dateLastRead,
         },
       });
 
-      if (shouldUpdateProgress) {
+      if (progressChanged) {
         updatedNovels.push({
           seriesCode: novel.seriesCode,
           title: novel.customTitle || novel.title,
           previousPercent: prevPercent,
           newPercent,
-          newChapter: estimatedChapter,
+          newChapter,
           newStatus,
         });
       }

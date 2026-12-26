@@ -121,6 +121,8 @@ export interface KoboBookEntry {
   readStatus: number; // 0 unread, 1 reading, 2 finished
   dateLastRead?: string;
   timeSpentSeconds?: number;
+  chapterIdBookmarked?: string;
+  detectedChapter?: number;
   filePath?: string;
   matchedSeriesCode?: string;
 }
@@ -261,4 +263,7 @@ export interface DesktopAPI {
   onDownloadProgress: (callback: (progress: DownloadTaskProgress) => void) => () => void;
   onLibraryChanged: (callback: () => void) => () => void;
   onKoboStatusChanged: (callback: (devices: KoboDevice[]) => void) => () => void;
+  onKoboProgressSynced: (
+    callback: (payload: { deviceName: string; result: KoboProgressSyncResult }) => void
+  ) => () => void;
 }

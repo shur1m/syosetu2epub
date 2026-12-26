@@ -366,16 +366,17 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                   {koboBooks.length === 0 ? (
                     <div className="muted">No sideloaded books found in KoboReader.sqlite yet.</div>
                   ) : (
-                    <div style={{ maxHeight: 160, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      {koboBooks.slice(0, 30).map((kb) => (
+                    <div style={{ maxHeight: 180, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {koboBooks.slice(0, 40).map((kb) => (
                         <div key={kb.contentId} className="row-between" style={{ fontSize: 12.5 }}>
                           <span
                             style={{
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
-                              maxWidth: '65%',
+                              maxWidth: '58%',
                             }}
+                            title={kb.filePath || kb.title}
                           >
                             {kb.title}
                           </span>
@@ -383,8 +384,13 @@ export const KoboModal: React.FC<KoboModalProps> = ({
                             {kb.matchedSeriesCode && (
                               <span className="badge badge-soft-indigo">Matched</span>
                             )}
-                            <span className="mono" style={{ fontSize: 12 }}>
-                              {kb.percentRead}%
+                            {kb.detectedChapter && (
+                              <span className="badge badge-soft-neutral mono">
+                                Ch. {kb.detectedChapter}
+                              </span>
+                            )}
+                            <span className="mono" style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>
+                              {kb.readStatus === 2 ? '100%' : `${kb.percentRead}%`}
                             </span>
                           </div>
                         </div>

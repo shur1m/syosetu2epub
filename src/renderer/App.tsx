@@ -54,6 +54,7 @@ export const App: React.FC = () => {
   );
 
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+  const [isSyncingKobo, setIsSyncingKobo] = useState(false);
   const [activeDownloads, setActiveDownloads] = useState<Record<string, DownloadTaskProgress>>({});
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -124,6 +125,20 @@ export const App: React.FC = () => {
       setKoboDevices(devs);
     });
 
+    const unsubKoboSynced = api.onKoboProgressSynced(({ deviceName, result }) => {
+      refreshLibrary();
+      if (result.updatedNovels.length > 0) {
+        pushToast(
+          'success',
+          `Auto-synced from ${deviceName}`,
+          result.updatedNovels
+            .map((u) => `${u.title}: Ch. ${u.newChapter} (${u.newPercent}%)`)
+            .slice(0, 3)
+            .join(', ')
+        );
+      }
+    });
+
     const onAddEvent = () => setShowAddModal(true);
     const onSettingsEvent = () => setShowSettingsModal(true);
     const onKoboEvent = () => setShowKoboModal(true);
@@ -136,11 +151,12 @@ export const App: React.FC = () => {
       unsubProgress();
       unsubLib();
       unsubKobo();
+      unsubKoboSynced();
       window.removeEventListener('app:addNovel', onAddEvent);
       window.removeEventListener('app:openSettings', onSettingsEvent);
       window.removeEventListener('app:openKobo', onKoboEvent);
     };
-  }, [api, refreshLibrary, refreshCovers]);
+  }, [api, refreshLibrary, refreshCovers, pushToast]);
 
   // Apply theme attribute
   useEffect(() => {
@@ -310,6 +326,7 @@ export const App: React.FC = () => {
   };
 
   const handleSyncKoboProgress = async (mountPath: string) => {
+    setIsSyncingKobo(true);
     try {
       const res = await api.syncProgressFromKobo(mountPath);
       await refreshLibrary();
@@ -317,7 +334,10 @@ export const App: React.FC = () => {
         pushToast(
           'success',
           `Synced progress for ${res.updatedNovels.length} book(s)`,
-          res.updatedNovels.map((u) => `${u.title}: ${u.newPercent}%`).slice(0, 3).join(', ')
+          res.updatedNovels
+            .map((u) => `${u.title}: Ch. ${u.newChapter} (${u.newPercent}%)`)
+            .slice(0, 3)
+            .join(', ')
         );
       } else {
         pushToast(
@@ -328,6 +348,8 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       pushToast('error', 'Progress sync failed', err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsSyncingKobo(false);
     }
   };
 
@@ -370,6 +392,8 @@ export const App: React.FC = () => {
         onSelectFilter={setActiveFilter}
         koboDevices={koboDevices}
         onOpenKobo={() => setShowKoboModal(true)}
+        onQuickSyncKoboProgress={handleSyncKoboProgress}
+        isSyncingKobo={isSyncingKobo}
         onQuickEjectKobo={handleEjectKobo}
         onOpenSettings={() => setShowSettingsModal(true)}
         isMac={platform === 'darwin'}
@@ -521,6 +545,7 @@ export const App: React.FC = () => {
                 }
               }}
               onSendToKobo={(code, mount, fmt) => handleSendBooksToKobo([code], mount, fmt)}
+              onSyncKoboProgress={handleSyncKoboProgress}
               onPickCover={async (code) => {
                 const updated = await api.pickCoverImage(code);
                 if (updated) {

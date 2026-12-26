@@ -91,6 +91,16 @@ const api: DesktopAPI = {
     ipcRenderer.on('event:koboStatus', handler);
     return () => ipcRenderer.removeListener('event:koboStatus', handler);
   },
+  onKoboProgressSynced: (
+    callback: (payload: { deviceName: string; result: import('../shared/types').KoboProgressSyncResult }) => void
+  ) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload: { deviceName: string; result: import('../shared/types').KoboProgressSyncResult }
+    ) => callback(payload);
+    ipcRenderer.on('event:koboProgressSynced', handler);
+    return () => ipcRenderer.removeListener('event:koboProgressSynced', handler);
+  },
 };
 
 contextBridge.exposeInMainWorld('desktopApi', api);

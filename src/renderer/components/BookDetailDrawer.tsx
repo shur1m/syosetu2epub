@@ -52,6 +52,7 @@ interface BookDetailDrawerProps {
     range?: { minChapter?: number; maxChapter?: number }
   ) => Promise<void>;
   onSendToKobo: (seriesCode: string, mountPath: string, format?: ExportFormat) => Promise<void>;
+  onSyncKoboProgress: (mountPath: string) => Promise<void>;
   onPickCover: (seriesCode: string) => Promise<void>;
   onSetCoverDataUrl: (seriesCode: string, dataUrl: string) => Promise<void>;
   onSetCoverUrl: (seriesCode: string, imageUrl: string) => Promise<void>;
@@ -76,6 +77,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   onRebuild,
   onExportAs,
   onSendToKobo,
+  onSyncKoboProgress,
   onPickCover,
   onSetCoverDataUrl,
   onSetCoverUrl,
@@ -347,7 +349,22 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
         <div className="section-card">
           <div className="section-card-title">
             <span>Reading Progress</span>
-            <span>{novel.readingPercent}%</span>
+            <div className="row-gap" style={{ gap: 8 }}>
+              {primaryKobo && primaryKobo.hasDatabase && (
+                <button
+                  type="button"
+                  id="btn-drawer-sync-kobo"
+                  className="btn btn-xs"
+                  style={{ textTransform: 'none', letterSpacing: 0 }}
+                  onClick={() => onSyncKoboProgress(primaryKobo.mountPath)}
+                  title={`Sync reading progress from ${primaryKobo.name}`}
+                >
+                  <RefreshCw size={11} />
+                  Sync Kobo
+                </button>
+              )}
+              <span>{novel.readingPercent}%</span>
+            </div>
           </div>
 
           <div className="progress-bar" style={{ height: 6 }}>

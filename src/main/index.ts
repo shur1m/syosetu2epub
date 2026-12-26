@@ -152,29 +152,43 @@ function buildAppMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+let connectedKoboMounts = new Set<string>();
+
 function startKoboPolling(): void {
   const poll = async () => {
     try {
       const devices = await koboService.detectDevices();
-      const sig = JSON.stringify(devices.map((d) => `${d.mountPath}:${d.freeBytes || 0}:${d.hasDatabase}`));
+      const sig = JSON.stringify(
+        devices.map((d) => `${d.mountPath}:${d.freeBytes || 0}:${d.hasDatabase}`)
+      );
+      const currentMounts = new Set(devices.map((d) => d.mountPath));
+      const newlyConnected = devices.filter((d) => !connectedKoboMounts.has(d.mountPath));
+      connectedKoboMounts = currentMounts;
+
       if (sig !== lastKoboSignature) {
-        const prevEmpty = lastKoboSignature === '' || lastKoboSignature === '[]';
         lastKoboSignature = sig;
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('event:koboStatus', devices);
         }
-        // Auto-sync reading progress from Kobo when newly plugged in
-        if (prevEmpty && devices.length > 0 && store.getSettings().autoSyncKoboProgressOnConnect) {
-          for (const dev of devices) {
-            if (dev.hasDatabase) {
-              try {
-                const res = await koboService.syncProgressFromKobo(dev.mountPath);
-                if (res.updatedNovels.length > 0) {
-                  notifyLibraryChanged();
-                }
-              } catch {
-                // ignore background sync error
+      }
+
+      // Auto-sync reading progress from each newly connected Kobo
+      if (newlyConnected.length > 0 && store.getSettings().autoSyncKoboProgressOnConnect) {
+        for (const dev of newlyConnected) {
+          if (dev.hasDatabase) {
+            try {
+              const result = await koboService.syncProgressFromKobo(dev.mountPath);
+              if (result.updatedNovels.length > 0) {
+                notifyLibraryChanged();
               }
+              if (mainWindow && !mainWindow.isDestroyed() && result.matchedBooks > 0) {
+                mainWindow.webContents.send('event:koboProgressSynced', {
+                  deviceName: dev.name,
+                  result,
+                });
+              }
+            } catch {
+              // ignore background sync error
             }
           }
         }
