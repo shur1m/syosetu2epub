@@ -12,9 +12,7 @@ files:
   - "!src/**"
   - "!tests/**"
   - "!books/**"
-  - "!files/**"
-  - "!template/**"
-  - "!*.py"
+  - "!cli/**"
 
 asar: true
 asarUnpack:

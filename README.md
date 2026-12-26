@@ -59,9 +59,11 @@ Installers are written to `release/`. Automated builds for macOS and Windows are
 
 ## Legacy Python CLI
 
-The original Python CLI (`syosetu2epub.py`) remains preserved in this repository:
+The original Python CLI lives in [`cli/`](cli/) (script, EPUB templates, `setup.py`, `Pipfile`):
 
 ```bash
+cd cli
+pipenv install   # or: pip install requests pytz beautifulsoup4
 python syosetu2epub.py https://ncode.syosetu.com/n1234ab/
 python syosetu2epub.py --list
 python syosetu2epub.py https://ncode.syosetu.com/n1234ab/ --more 10 -c
