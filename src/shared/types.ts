@@ -1,0 +1,264 @@
+export type ReadingStatus = 'unread' | 'reading' | 'completed' | 'on_hold' | 'dropped';
+export type WritingDirection = 'vertical' | 'horizontal';
+export type SpacingMode = 'original' | 'smart' | 'compact';
+export type ExportFormat = 'epub' | 'kepub';
+export type PublicationStatus = 'ongoing' | 'completed' | 'short_story' | 'unknown';
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type CoverPalette = 'indigo' | 'vermilion' | 'matcha' | 'sumi' | 'plum' | 'ochre';
+
+export interface ChapterMeta {
+  index: number; // 1-based chapter index
+  title: string;
+  arc?: string;
+  publishedAt?: string;
+  updatedAt?: string;
+  cached: boolean;
+}
+
+export interface NovelBuildOptions {
+  writingDirection: WritingDirection;
+  spacingMode: SpacingMode;
+  includePreface: boolean;
+  includeAfterword: boolean;
+  autoTateChuYoko: boolean;
+  preferredFormat: ExportFormat;
+  minChapter?: number;
+  maxChapter?: number;
+}
+
+export interface KoboSyncInfo {
+  filePath: string; // Relative path inside Kobo mount
+  format: ExportFormat;
+  syncedAt: string;
+  syncedChapters: number;
+  deviceSerial?: string;
+  koboPercentRead?: number;
+  koboReadStatus?: number; // 0=unread, 1=reading, 2=finished
+  koboDateLastRead?: string;
+}
+
+export interface NovelRecord {
+  seriesCode: string; // e.g., n1234ab
+  sourceSite: 'ncode' | 'novel18';
+  url: string;
+  title: string;
+  customTitle?: string;
+  author: string;
+  synopsis: string;
+  tags: string[];
+  shelves: string[];
+  publicationStatus: PublicationStatus;
+  isShortStory: boolean;
+
+  // Chapter tracking
+  totalRemoteChapters: number;
+  cachedChapters: number;
+  builtChapters: number;
+  chapters: ChapterMeta[];
+
+  // Reading progress
+  readingStatus: ReadingStatus;
+  currentChapter: number; // 0 = not started
+  readingPercent: number; // 0..100
+  rating?: number; // 1..5
+  notes: string;
+
+  // Files & cover
+  coverPath?: string; // Absolute path to cover image file
+  coverPalette: CoverPalette;
+  epubPath?: string;
+  kepubPath?: string;
+
+  // Per-book build options (overrides defaults)
+  buildOptions: NovelBuildOptions;
+
+  // Kobo tracking
+  koboSync?: KoboSyncInfo;
+
+  // Timestamps (ISO 8601)
+  addedAt: string;
+  lastCheckedAt?: string;
+  lastDownloadedAt?: string;
+  lastBuiltAt?: string;
+  lastReadAt?: string;
+  updatedAt: string;
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  libraryDir: string; // Where covers, cache, and built EPUBs are stored
+  defaultWritingDirection: WritingDirection;
+  defaultSpacingMode: SpacingMode;
+  defaultIncludePreface: boolean;
+  defaultIncludeAfterword: boolean;
+  defaultAutoTateChuYoko: boolean;
+  defaultExportFormat: ExportFormat;
+  requestDelayMs: number; // Polite delay between Syosetu chapter requests
+  koboSubfolderTemplate: string; // e.g. "Syosetu/{author}" or "Syosetu"
+  koboPreferKepub: boolean;
+  koboCustomMountPath: string; // Optional manual Kobo mount path for testing or custom mount points
+  autoSyncKoboProgressOnConnect: boolean;
+}
+
+export interface KoboDevice {
+  id: string;
+  name: string;
+  mountPath: string;
+  model?: string;
+  serial?: string;
+  firmwareVersion?: string;
+  totalBytes?: number;
+  freeBytes?: number;
+  isCustomPath?: boolean;
+  hasDatabase: boolean;
+}
+
+export interface KoboBookEntry {
+  contentId: string;
+  title: string;
+  author: string;
+  percentRead: number;
+  readStatus: number; // 0 unread, 1 reading, 2 finished
+  dateLastRead?: string;
+  timeSpentSeconds?: number;
+  filePath?: string;
+  matchedSeriesCode?: string;
+}
+
+export interface DownloadTaskProgress {
+  taskId: string;
+  seriesCode: string;
+  title: string;
+  phase: 'fetching_toc' | 'downloading' | 'building' | 'done' | 'error' | 'cancelled';
+  current: number;
+  total: number;
+  message: string;
+  error?: string;
+}
+
+export interface NovelPreview {
+  seriesCode: string;
+  sourceSite: 'ncode' | 'novel18';
+  url: string;
+  title: string;
+  author: string;
+  synopsis: string;
+  publicationStatus: PublicationStatus;
+  isShortStory: boolean;
+  totalChapters: number;
+  chapters: ChapterMeta[];
+  alreadyInLibrary: boolean;
+}
+
+export interface AddNovelRequest {
+  urlOrCode: string;
+  sourceSiteHint?: 'ncode' | 'novel18';
+  downloadMode: 'all' | 'range' | 'first_n' | 'metadata_only';
+  minChapter?: number;
+  maxChapter?: number;
+  firstN?: number;
+  buildOptions?: Partial<NovelBuildOptions>;
+}
+
+export interface ContinueDownloadRequest {
+  seriesCode: string;
+  mode: 'all_new' | 'more_n' | 'range';
+  moreCount?: number;
+  minChapter?: number;
+  maxChapter?: number;
+  rebuildFormat?: ExportFormat;
+}
+
+export interface UpdateCheckResult {
+  seriesCode: string;
+  title: string;
+  previousTotal: number;
+  newTotal: number;
+  newChapters: number;
+  error?: string;
+}
+
+export interface KoboProgressSyncResult {
+  updatedNovels: Array<{
+    seriesCode: string;
+    title: string;
+    previousPercent: number;
+    newPercent: number;
+    newChapter: number;
+    newStatus: ReadingStatus;
+  }>;
+  totalBooksOnKobo: number;
+  matchedBooks: number;
+}
+
+export interface ChapterContentView {
+  seriesCode: string;
+  chapterIndex: number;
+  title: string;
+  arc?: string;
+  totalCachedChapters: number;
+  prefaceHtml?: string;
+  bodyHtml: string;
+  afterwordHtml?: string;
+}
+
+export interface CliImportResult {
+  importedCount: number;
+  skippedCount: number;
+  importedTitles: string[];
+}
+
+export interface DesktopAPI {
+  // Library
+  getLibrary: () => Promise<NovelRecord[]>;
+  getNovel: (seriesCode: string) => Promise<NovelRecord | null>;
+  previewNovel: (urlOrCode: string, sourceSiteHint?: 'ncode' | 'novel18') => Promise<NovelPreview>;
+  addNovel: (req: AddNovelRequest) => Promise<NovelRecord>;
+  continueDownload: (req: ContinueDownloadRequest) => Promise<NovelRecord>;
+  cancelDownload: (seriesCode: string) => Promise<void>;
+  checkNovelUpdates: (seriesCode: string) => Promise<UpdateCheckResult>;
+  checkAllUpdates: () => Promise<UpdateCheckResult[]>;
+  updateNovelMeta: (seriesCode: string, patch: Partial<NovelRecord>) => Promise<NovelRecord>;
+  deleteNovel: (seriesCode: string, deleteFiles: boolean) => Promise<void>;
+
+  // Building & Export
+  rebuildEbook: (seriesCode: string, format?: ExportFormat, customRange?: { minChapter?: number; maxChapter?: number }) => Promise<{ outputPath: string; novel: NovelRecord }>;
+  exportEbookAs: (seriesCode: string, format: ExportFormat, customRange?: { minChapter?: number; maxChapter?: number }) => Promise<{ outputPath: string | null }>;
+  revealInFolder: (filePath: string) => Promise<void>;
+  openExternalUrl: (url: string) => Promise<void>;
+
+  // Covers
+  pickCoverImage: (seriesCode: string) => Promise<NovelRecord | null>;
+  setCoverFromPath: (seriesCode: string, filePath: string) => Promise<NovelRecord>;
+  setCoverFromDataUrl: (seriesCode: string, dataUrl: string) => Promise<NovelRecord>;
+  setCoverFromUrl: (seriesCode: string, imageUrl: string) => Promise<NovelRecord>;
+  generateTypographicCover: (seriesCode: string, palette: CoverPalette) => Promise<NovelRecord>;
+  removeCover: (seriesCode: string) => Promise<NovelRecord>;
+  getCoverDataUrl: (seriesCode: string) => Promise<string | null>;
+
+  // Reader
+  getChapterContent: (seriesCode: string, chapterIndex: number) => Promise<ChapterContentView>;
+
+  // Kobo
+  detectKoboDevices: () => Promise<KoboDevice[]>;
+  getKoboBooks: (mountPath: string) => Promise<KoboBookEntry[]>;
+  sendToKobo: (seriesCodes: string[], mountPath: string, format?: ExportFormat) => Promise<{
+    sent: Array<{ seriesCode: string; destinationPath: string }>;
+    errors: Array<{ seriesCode: string; error: string }>;
+  }>;
+  syncProgressFromKobo: (mountPath: string) => Promise<KoboProgressSyncResult>;
+  ejectKobo: (mountPath: string) => Promise<{ success: boolean; message: string }>;
+
+  // Settings & Utilities
+  getSettings: () => Promise<AppSettings>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  pickFolder: (title?: string) => Promise<string | null>;
+  importLegacyCliLibrary: (folderPath?: string) => Promise<CliImportResult>;
+  exportLibraryBackup: () => Promise<{ outputPath: string | null }>;
+  getAppInfo: () => Promise<{ version: string; platform: string; isElectron: boolean }>;
+
+  // Events
+  onDownloadProgress: (callback: (progress: DownloadTaskProgress) => void) => () => void;
+  onLibraryChanged: (callback: () => void) => () => void;
+  onKoboStatusChanged: (callback: (devices: KoboDevice[]) => void) => () => void;
+}

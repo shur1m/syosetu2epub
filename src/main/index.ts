@@ -1,0 +1,494 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import fs from 'fs';
+import path from 'path';
+import {
+  AddNovelRequest,
+  AppSettings,
+  ContinueDownloadRequest,
+  CoverPalette,
+  ExportFormat,
+  KoboDevice,
+  NovelRecord,
+} from '../shared/types';
+import { CoverService } from './services/coverService';
+import { DownloadManager } from './services/downloadManager';
+import { buildEbook } from './services/epubBuilder';
+import { KoboService } from './services/koboService';
+import { LibraryStore } from './services/libraryStore';
+import { sanitizeFilename } from './services/paths';
+
+let mainWindow: BrowserWindow | null = null;
+let store: LibraryStore;
+let coverService: CoverService;
+let downloadManager: DownloadManager;
+let koboService: KoboService;
+let koboPollTimer: NodeJS.Timeout | null = null;
+let lastKoboSignature = '';
+
+function notifyLibraryChanged(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('event:libraryChanged');
+  }
+}
+
+function createWindow(): void {
+  const isMac = process.platform === 'darwin';
+
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 960,
+    minHeight: 640,
+    title: 'Syosetu2EPUB',
+    backgroundColor: '#f6f3ec',
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset',
+          trafficLightPosition: { x: 16, y: 18 },
+        }
+      : {}),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL || (!app.isPackaged ? 'http://localhost:5173' : '');
+  if (devUrl && !app.isPackaged) {
+    mainWindow.loadURL(devUrl).catch(() => {
+      mainWindow?.loadFile(path.resolve(__dirname, '../../renderer/index.html'));
+    });
+  } else {
+    mainWindow.loadFile(path.resolve(__dirname, '../../renderer/index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function buildAppMenu(): void {
+  const isMac = process.platform === 'darwin';
+  const template: Electron.MenuItemConstructorOptions[] = [
+    ...(isMac
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' as const },
+              { type: 'separator' as const },
+              {
+                label: 'Settings…',
+                accelerator: 'Cmd+,',
+                click: () => mainWindow?.webContents.executeJavaScript('window.dispatchEvent(new CustomEvent("app:openSettings"))'),
+              },
+              { type: 'separator' as const },
+              { role: 'hide' as const },
+              { role: 'hideOthers' as const },
+              { role: 'unhide' as const },
+              { type: 'separator' as const },
+              { role: 'quit' as const },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: 'File',
+      submenu: [
+        {
+          label: 'Add Novel…',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => mainWindow?.webContents.executeJavaScript('window.dispatchEvent(new CustomEvent("app:addNovel"))'),
+        },
+        {
+          label: 'Check All for Updates',
+          accelerator: 'CmdOrCtrl+Shift+U',
+          click: () => mainWindow?.webContents.executeJavaScript('window.dispatchEvent(new CustomEvent("app:checkUpdates"))'),
+        },
+        { type: 'separator' },
+        {
+          label: 'Open Kobo Manager',
+          accelerator: 'CmdOrCtrl+K',
+          click: () => mainWindow?.webContents.executeJavaScript('window.dispatchEvent(new CustomEvent("app:openKobo"))'),
+        },
+        { type: 'separator' },
+        isMac ? { role: 'close' } : { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Window',
+      submenu: [{ role: 'minimize' }, { role: 'zoom' }, ...(isMac ? [{ role: 'front' as const }] : [])],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function startKoboPolling(): void {
+  const poll = async () => {
+    try {
+      const devices = await koboService.detectDevices();
+      const sig = JSON.stringify(devices.map((d) => `${d.mountPath}:${d.freeBytes || 0}:${d.hasDatabase}`));
+      if (sig !== lastKoboSignature) {
+        const prevEmpty = lastKoboSignature === '' || lastKoboSignature === '[]';
+        lastKoboSignature = sig;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('event:koboStatus', devices);
+        }
+        // Auto-sync reading progress from Kobo when newly plugged in
+        if (prevEmpty && devices.length > 0 && store.getSettings().autoSyncKoboProgressOnConnect) {
+          for (const dev of devices) {
+            if (dev.hasDatabase) {
+              try {
+                const res = await koboService.syncProgressFromKobo(dev.mountPath);
+                if (res.updatedNovels.length > 0) {
+                  notifyLibraryChanged();
+                }
+              } catch {
+                // ignore background sync error
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore polling errors
+    }
+  };
+
+  poll();
+  koboPollTimer = setInterval(poll, 4000);
+}
+
+function registerIpcHandlers(): void {
+  // Library
+  ipcMain.handle('library:list', () => store.listNovels());
+  ipcMain.handle('library:get', (_e, seriesCode: string) => store.getNovel(seriesCode));
+  ipcMain.handle('library:preview', (_e, urlOrCode: string, sourceSiteHint?: 'ncode' | 'novel18') =>
+    downloadManager.previewNovel(urlOrCode, sourceSiteHint)
+  );
+  ipcMain.handle('library:add', async (_e, req: AddNovelRequest) => {
+    const res = await downloadManager.addNovel(req);
+    notifyLibraryChanged();
+    return res;
+  });
+  ipcMain.handle('library:continue', async (_e, req: ContinueDownloadRequest) => {
+    const res = await downloadManager.continueDownload(req);
+    notifyLibraryChanged();
+    return res;
+  });
+  ipcMain.handle('library:cancel', (_e, seriesCode: string) => {
+    downloadManager.cancelDownload(seriesCode);
+  });
+  ipcMain.handle('library:checkOne', async (_e, seriesCode: string) => {
+    const res = await downloadManager.checkNovelUpdates(seriesCode);
+    notifyLibraryChanged();
+    return res;
+  });
+  ipcMain.handle('library:checkAll', async () => {
+    const res = await downloadManager.checkAllUpdates();
+    notifyLibraryChanged();
+    return res;
+  });
+  ipcMain.handle('library:updateMeta', (_e, seriesCode: string, patch: Partial<NovelRecord>) => {
+    const res = store.patchNovel(seriesCode, patch);
+    notifyLibraryChanged();
+    return res;
+  });
+  ipcMain.handle('library:delete', (_e, seriesCode: string, deleteFiles: boolean) => {
+    store.deleteNovel(seriesCode, deleteFiles);
+    notifyLibraryChanged();
+  });
+
+  // Ebook Building & Export
+  ipcMain.handle(
+    'ebook:rebuild',
+    async (
+      _e,
+      seriesCode: string,
+      format?: ExportFormat,
+      customRange?: { minChapter?: number; maxChapter?: number }
+    ) => {
+      const novel = store.getNovel(seriesCode);
+      if (!novel) throw new Error(`Novel "${seriesCode}" not found.`);
+      const fmt = format || novel.buildOptions.preferredFormat;
+      const result = await buildEbook({
+        novel,
+        paths: store.getLibraryPaths(),
+        format: fmt,
+        options: customRange ? { minChapter: customRange.minChapter, maxChapter: customRange.maxChapter } : undefined,
+        downloadMissingImages: true,
+      });
+      const updated = store.patchNovel(seriesCode, {
+        builtChapters: customRange ? novel.builtChapters : result.chapterCount,
+        lastBuiltAt: new Date().toISOString(),
+        ...(fmt === 'kepub' ? { kepubPath: result.outputPath } : { epubPath: result.outputPath }),
+      });
+      notifyLibraryChanged();
+      return { outputPath: result.outputPath, novel: updated };
+    }
+  );
+
+  ipcMain.handle(
+    'ebook:exportAs',
+    async (
+      _e,
+      seriesCode: string,
+      format: ExportFormat,
+      customRange?: { minChapter?: number; maxChapter?: number }
+    ) => {
+      const novel = store.getNovel(seriesCode);
+      if (!novel) throw new Error(`Novel "${seriesCode}" not found.`);
+      const ext = format === 'kepub' ? '.kepub.epub' : '.epub';
+      const defaultName = `${sanitizeFilename(novel.customTitle || novel.title)}${ext}`;
+
+      const saveRes = await dialog.showSaveDialog(mainWindow!, {
+        title: `Export ${format.toUpperCase()}`,
+        defaultPath: path.join(app.getPath('downloads'), defaultName),
+        filters: [
+          {
+            name: format === 'kepub' ? 'Kobo EPUB (*.kepub.epub)' : 'EPUB Ebook (*.epub)',
+            extensions: ['epub'],
+          },
+        ],
+      });
+
+      if (saveRes.canceled || !saveRes.filePath) {
+        return { outputPath: null };
+      }
+
+      const result = await buildEbook({
+        novel,
+        paths: store.getLibraryPaths(),
+        format,
+        options: customRange ? { minChapter: customRange.minChapter, maxChapter: customRange.maxChapter } : undefined,
+        outputPath: saveRes.filePath,
+        downloadMissingImages: true,
+      });
+      return { outputPath: result.outputPath };
+    }
+  );
+
+  ipcMain.handle('shell:reveal', (_e, filePath: string) => {
+    if (filePath && fs.existsSync(filePath)) {
+      shell.showItemInFolder(filePath);
+    }
+  });
+
+  ipcMain.handle('shell:openExternal', (_e, url: string) => {
+    if (url && /^https?:\/\//i.test(url)) {
+      return shell.openExternal(url);
+    }
+  });
+
+  // Covers
+  ipcMain.handle('cover:pick', async (_e, seriesCode: string) => {
+    const picked = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Select Book Cover Image',
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'svg'] }],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return null;
+    const savedPath = coverService.saveCoverFromFile(
+      store.getLibraryPaths(),
+      seriesCode,
+      picked.filePaths[0]
+    );
+    const updated = store.patchNovel(seriesCode, { coverPath: savedPath });
+    notifyLibraryChanged();
+    return updated;
+  });
+
+  ipcMain.handle('cover:setPath', (_e, seriesCode: string, filePath: string) => {
+    const savedPath = coverService.saveCoverFromFile(store.getLibraryPaths(), seriesCode, filePath);
+    const updated = store.patchNovel(seriesCode, { coverPath: savedPath });
+    notifyLibraryChanged();
+    return updated;
+  });
+
+  ipcMain.handle('cover:setDataUrl', (_e, seriesCode: string, dataUrl: string) => {
+    const savedPath = coverService.saveCoverFromDataUrl(store.getLibraryPaths(), seriesCode, dataUrl);
+    const updated = store.patchNovel(seriesCode, { coverPath: savedPath });
+    notifyLibraryChanged();
+    return updated;
+  });
+
+  ipcMain.handle('cover:setUrl', async (_e, seriesCode: string, imageUrl: string) => {
+    const savedPath = await coverService.saveCoverFromUrl(store.getLibraryPaths(), seriesCode, imageUrl);
+    const updated = store.patchNovel(seriesCode, { coverPath: savedPath });
+    notifyLibraryChanged();
+    return updated;
+  });
+
+  ipcMain.handle('cover:generate', (_e, seriesCode: string, palette: CoverPalette) => {
+    const novel = store.getNovel(seriesCode);
+    if (!novel) throw new Error(`Novel "${seriesCode}" not found.`);
+    const savedPath = coverService.saveGeneratedSvgCover(
+      store.getLibraryPaths(),
+      seriesCode,
+      novel.customTitle || novel.title,
+      novel.author,
+      palette
+    );
+    const updated = store.patchNovel(seriesCode, { coverPath: savedPath, coverPalette: palette });
+    notifyLibraryChanged();
+    return updated;
+  });
+
+  ipcMain.handle('cover:remove', (_e, seriesCode: string) => {
+    coverService.removeCover(store.getLibraryPaths(), seriesCode);
+    const updated = store.patchNovel(seriesCode, { coverPath: undefined });
+    notifyLibraryChanged();
+    return updated;
+  });
+
+  ipcMain.handle('cover:getDataUrl', (_e, seriesCode: string) => {
+    const novel = store.getNovel(seriesCode);
+    return coverService.readCoverAsDataUrl(novel?.coverPath);
+  });
+
+  // Reader
+  ipcMain.handle('reader:getChapter', (_e, seriesCode: string, chapterIndex: number) =>
+    downloadManager.getChapterContent(seriesCode, chapterIndex)
+  );
+
+  // Kobo
+  ipcMain.handle('kobo:detect', () => koboService.detectDevices());
+  ipcMain.handle('kobo:books', (_e, mountPath: string) => koboService.readKoboBooks(mountPath));
+  ipcMain.handle(
+    'kobo:send',
+    async (_e, seriesCodes: string[], mountPath: string, format?: ExportFormat) => {
+      const res = await koboService.sendToKobo(seriesCodes, mountPath, format);
+      notifyLibraryChanged();
+      return res;
+    }
+  );
+  ipcMain.handle('kobo:syncProgress', async (_e, mountPath: string) => {
+    const res = await koboService.syncProgressFromKobo(mountPath);
+    notifyLibraryChanged();
+    return res;
+  });
+  ipcMain.handle('kobo:eject', async (_e, mountPath: string) => {
+    const res = await koboService.ejectDevice(mountPath);
+    // Refresh device list immediately after eject
+    const devices: KoboDevice[] = await koboService.detectDevices();
+    lastKoboSignature = JSON.stringify(
+      devices.map((d) => `${d.mountPath}:${d.freeBytes || 0}:${d.hasDatabase}`)
+    );
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('event:koboStatus', devices);
+    }
+    return res;
+  });
+
+  // Settings & Utilities
+  ipcMain.handle('settings:get', () => store.getSettings());
+  ipcMain.handle('settings:update', (_e, patch: Partial<AppSettings>) => {
+    const updated = store.updateSettings(patch);
+    notifyLibraryChanged();
+    return updated;
+  });
+  ipcMain.handle('dialog:pickFolder', async (_e, title?: string) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: title || 'Select Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+  ipcMain.handle('library:importCli', async (_e, folderPath?: string) => {
+    let targetDir = folderPath;
+    if (!targetDir) {
+      const picked = await dialog.showOpenDialog(mainWindow!, {
+        title: 'Select Legacy syosetu2epub Folder (containing novels.json)',
+        properties: ['openDirectory'],
+      });
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { importedCount: 0, skippedCount: 0, importedTitles: [] };
+      }
+      targetDir = picked.filePaths[0];
+    }
+    const result = store.importLegacyCliLibrary(targetDir);
+    notifyLibraryChanged();
+    return result;
+  });
+  ipcMain.handle('library:exportBackup', async () => {
+    const saveRes = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export Library Backup JSON',
+      defaultPath: path.join(app.getPath('documents'), `syosetu2epub-backup-${Date.now()}.json`),
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { outputPath: null };
+    }
+    store.exportBackupJson(saveRes.filePath);
+    return { outputPath: saveRes.filePath };
+  });
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    platform: process.platform,
+    isElectron: true,
+  }));
+}
+
+app.whenReady().then(() => {
+  store = new LibraryStore();
+  coverService = new CoverService();
+  downloadManager = new DownloadManager(store);
+  koboService = new KoboService(store);
+
+  downloadManager.onProgress((progress) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('event:downloadProgress', progress);
+    }
+  });
+
+  registerIpcHandlers();
+  buildAppMenu();
+  createWindow();
+  startKoboPolling();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (koboPollTimer) {
+    clearInterval(koboPollTimer);
+    koboPollTimer = null;
+  }
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

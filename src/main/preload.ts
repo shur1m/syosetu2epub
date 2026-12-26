@@ -1,0 +1,96 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import {
+  AddNovelRequest,
+  AppSettings,
+  ContinueDownloadRequest,
+  CoverPalette,
+  DesktopAPI,
+  DownloadTaskProgress,
+  ExportFormat,
+  KoboDevice,
+  NovelRecord,
+} from '../shared/types';
+
+const api: DesktopAPI = {
+  // Library
+  getLibrary: () => ipcRenderer.invoke('library:list'),
+  getNovel: (seriesCode: string) => ipcRenderer.invoke('library:get', seriesCode),
+  previewNovel: (urlOrCode: string, sourceSiteHint?: 'ncode' | 'novel18') =>
+    ipcRenderer.invoke('library:preview', urlOrCode, sourceSiteHint),
+  addNovel: (req: AddNovelRequest) => ipcRenderer.invoke('library:add', req),
+  continueDownload: (req: ContinueDownloadRequest) => ipcRenderer.invoke('library:continue', req),
+  cancelDownload: (seriesCode: string) => ipcRenderer.invoke('library:cancel', seriesCode),
+  checkNovelUpdates: (seriesCode: string) => ipcRenderer.invoke('library:checkOne', seriesCode),
+  checkAllUpdates: () => ipcRenderer.invoke('library:checkAll'),
+  updateNovelMeta: (seriesCode: string, patch: Partial<NovelRecord>) =>
+    ipcRenderer.invoke('library:updateMeta', seriesCode, patch),
+  deleteNovel: (seriesCode: string, deleteFiles: boolean) =>
+    ipcRenderer.invoke('library:delete', seriesCode, deleteFiles),
+
+  // Building & Export
+  rebuildEbook: (
+    seriesCode: string,
+    format?: ExportFormat,
+    customRange?: { minChapter?: number; maxChapter?: number }
+  ) => ipcRenderer.invoke('ebook:rebuild', seriesCode, format, customRange),
+  exportEbookAs: (
+    seriesCode: string,
+    format: ExportFormat,
+    customRange?: { minChapter?: number; maxChapter?: number }
+  ) => ipcRenderer.invoke('ebook:exportAs', seriesCode, format, customRange),
+  revealInFolder: (filePath: string) => ipcRenderer.invoke('shell:reveal', filePath),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
+
+  // Covers
+  pickCoverImage: (seriesCode: string) => ipcRenderer.invoke('cover:pick', seriesCode),
+  setCoverFromPath: (seriesCode: string, filePath: string) =>
+    ipcRenderer.invoke('cover:setPath', seriesCode, filePath),
+  setCoverFromDataUrl: (seriesCode: string, dataUrl: string) =>
+    ipcRenderer.invoke('cover:setDataUrl', seriesCode, dataUrl),
+  setCoverFromUrl: (seriesCode: string, imageUrl: string) =>
+    ipcRenderer.invoke('cover:setUrl', seriesCode, imageUrl),
+  generateTypographicCover: (seriesCode: string, palette: CoverPalette) =>
+    ipcRenderer.invoke('cover:generate', seriesCode, palette),
+  removeCover: (seriesCode: string) => ipcRenderer.invoke('cover:remove', seriesCode),
+  getCoverDataUrl: (seriesCode: string) => ipcRenderer.invoke('cover:getDataUrl', seriesCode),
+
+  // Reader
+  getChapterContent: (seriesCode: string, chapterIndex: number) =>
+    ipcRenderer.invoke('reader:getChapter', seriesCode, chapterIndex),
+
+  // Kobo
+  detectKoboDevices: () => ipcRenderer.invoke('kobo:detect'),
+  getKoboBooks: (mountPath: string) => ipcRenderer.invoke('kobo:books', mountPath),
+  sendToKobo: (seriesCodes: string[], mountPath: string, format?: ExportFormat) =>
+    ipcRenderer.invoke('kobo:send', seriesCodes, mountPath, format),
+  syncProgressFromKobo: (mountPath: string) => ipcRenderer.invoke('kobo:syncProgress', mountPath),
+  ejectKobo: (mountPath: string) => ipcRenderer.invoke('kobo:eject', mountPath),
+
+  // Settings & Utilities
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  updateSettings: (patch: Partial<AppSettings>) => ipcRenderer.invoke('settings:update', patch),
+  pickFolder: (title?: string) => ipcRenderer.invoke('dialog:pickFolder', title),
+  importLegacyCliLibrary: (folderPath?: string) => ipcRenderer.invoke('library:importCli', folderPath),
+  exportLibraryBackup: () => ipcRenderer.invoke('library:exportBackup'),
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+
+  // Events
+  onDownloadProgress: (callback: (progress: DownloadTaskProgress) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: DownloadTaskProgress) =>
+      callback(progress);
+    ipcRenderer.on('event:downloadProgress', handler);
+    return () => ipcRenderer.removeListener('event:downloadProgress', handler);
+  },
+  onLibraryChanged: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on('event:libraryChanged', handler);
+    return () => ipcRenderer.removeListener('event:libraryChanged', handler);
+  },
+  onKoboStatusChanged: (callback: (devices: KoboDevice[]) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, devices: KoboDevice[]) => callback(devices);
+    ipcRenderer.on('event:koboStatus', handler);
+    return () => ipcRenderer.removeListener('event:koboStatus', handler);
+  },
+};
+
+contextBridge.exposeInMainWorld('desktopApi', api);
