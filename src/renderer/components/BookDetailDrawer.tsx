@@ -384,14 +384,21 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
               id="detail-reading-status"
               className="select-compact"
               style={{ height: 30 }}
-              value={novel.readingStatus}
+              value={
+                novel.readingStatus === 'unread'
+                  ? novel.cachedChapters > 0
+                    ? 'stacked'
+                    : 'wish'
+                  : novel.readingStatus
+              }
               onChange={(e) =>
                 onUpdateMeta(novel.seriesCode, { readingStatus: e.target.value as ReadingStatus })
               }
             >
-              <option value="unread">{t('status.unread')}</option>
               <option value="reading">{t('status.reading')}</option>
               <option value="completed">{t('status.completed')}</option>
+              <option value="stacked">{t('status.stacked')}</option>
+              <option value="wish">{t('status.wish')}</option>
               <option value="on_hold">{t('status.on_hold')}</option>
               <option value="dropped">{t('status.dropped')}</option>
             </select>

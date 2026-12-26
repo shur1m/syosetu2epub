@@ -1,33 +1,42 @@
 import React from 'react';
-import { Tablet } from 'lucide-react';
-import { NovelRecord } from '../../shared/types';
+import { BookMarked, Tablet } from 'lucide-react';
+import { BookmeterBook, NovelRecord } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
 import { TranslationKey } from '../i18n/translations';
 import { getCoverTheme } from '../utils/coverRenderer';
+import { getBookmeterShelfBadgeClass } from '../utils/shelfMapping';
 
 interface BookListProps {
   novels: NovelRecord[];
+  bookmeterBooks: BookmeterBook[];
   coverMap: Record<string, string>;
   selectedCode: string | null;
+  selectedBookmeterId: string | null;
   checkedCodes: Set<string>;
   onSelect: (seriesCode: string) => void;
+  onSelectBookmeter: (bookId: string) => void;
   onToggleCheck: (seriesCode: string) => void;
 }
 
 const STATUS_META: Record<NovelRecord['readingStatus'], { key: TranslationKey; cls: string }> = {
   reading: { key: 'status.reading', cls: 'badge-soft-indigo' },
-  unread: { key: 'status.unread', cls: 'badge-soft-neutral' },
   completed: { key: 'status.completed', cls: 'badge-soft-matcha' },
+  stacked: { key: 'status.stacked', cls: 'badge-soft-ochre' },
+  wish: { key: 'status.wish', cls: 'badge-soft-neutral' },
+  unread: { key: 'status.stacked', cls: 'badge-soft-ochre' },
   on_hold: { key: 'status.on_hold', cls: 'badge-soft-ochre' },
   dropped: { key: 'status.dropped', cls: 'badge-soft-vermilion' },
 };
 
 export const BookList: React.FC<BookListProps> = ({
   novels,
+  bookmeterBooks,
   coverMap,
   selectedCode,
+  selectedBookmeterId,
   checkedCodes,
   onSelect,
+  onSelectBookmeter,
   onToggleCheck,
 }) => {
   const { t } = useI18n();
@@ -50,13 +59,19 @@ export const BookList: React.FC<BookListProps> = ({
             const displayTitle = novel.customTitle || novel.title;
             const coverUrl = coverMap[novel.seriesCode];
             const theme = getCoverTheme(novel.coverPalette);
-            const st = STATUS_META[novel.readingStatus];
+            const effectiveStatus =
+              novel.readingStatus === 'unread'
+                ? novel.cachedChapters > 0
+                  ? 'stacked'
+                  : 'wish'
+                : novel.readingStatus;
+            const st = STATUS_META[effectiveStatus];
             const newCh = Math.max(0, novel.totalRemoteChapters - novel.cachedChapters);
             const isSelected = selectedCode === novel.seriesCode;
 
             return (
               <tr
-                key={novel.seriesCode}
+                key={`syosetu-${novel.seriesCode}`}
                 className={isSelected ? 'selected' : ''}
                 onClick={() => onSelect(novel.seriesCode)}
               >
@@ -138,6 +153,83 @@ export const BookList: React.FC<BookListProps> = ({
                   ) : (
                     <span className="muted">—</span>
                   )}
+                </td>
+              </tr>
+            );
+          })}
+
+          {bookmeterBooks.map((book) => {
+            const isSelected = selectedBookmeterId === book.bookId;
+            const shelfLabelKey: TranslationKey =
+              book.shelf === 'read'
+                ? 'nav.completed'
+                : book.shelf === 'reading'
+                ? 'nav.reading'
+                : book.shelf === 'stacked'
+                ? 'nav.stacked'
+                : 'nav.wish';
+
+            return (
+              <tr
+                key={`bm-${book.bookId}`}
+                className={isSelected ? 'selected' : ''}
+                onClick={() => onSelectBookmeter(book.bookId)}
+              >
+                <td />
+                <td>
+                  <div className="row-gap" style={{ gap: 11 }}>
+                    {book.coverUrl ? (
+                      <img className="mini-cover" src={book.coverUrl} alt="" />
+                    ) : (
+                      <div
+                        className="mini-cover"
+                        style={{
+                          background: 'linear-gradient(155deg, #2d5a40, #1b3627)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: '#f5f2e9',
+                          fontSize: 11,
+                          fontFamily: 'var(--font-serif)',
+                        }}
+                      >
+                        {book.title.slice(0, 1)}
+                      </div>
+                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontFamily: 'var(--font-serif)',
+                          fontWeight: 600,
+                          color: 'var(--ink-primary)',
+                        }}
+                      >
+                        {book.title}
+                      </div>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {book.author}
+                      </div>
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  <span className={`badge ${getBookmeterShelfBadgeClass(book.shelf)}`}>
+                    {t(shelfLabelKey)}
+                  </span>
+                </td>
+                <td>
+                  <span className="muted">{book.review ? t('bm.hasReview') : '—'}</span>
+                </td>
+                <td>
+                  <span className="muted">
+                    {book.pageCount ? t('bm.pages', { count: book.pageCount }) : '—'}
+                  </span>
+                </td>
+                <td>
+                  <span className="badge badge-soft-matcha">
+                    <BookMarked size={11} />
+                    {t('bm.sourceBadge')}
+                  </span>
                 </td>
               </tr>
             );

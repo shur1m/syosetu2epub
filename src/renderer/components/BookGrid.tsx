@@ -1,24 +1,114 @@
-import React from 'react';
-import { Check, Tablet } from 'lucide-react';
-import { NovelRecord } from '../../shared/types';
+import React, { useState } from 'react';
+import { BookMarked, Check, MessageSquareText, Tablet } from 'lucide-react';
+import { BookmeterBook, NovelRecord } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
 import { getCoverTheme } from '../utils/coverRenderer';
+import { getBookmeterShelfBadgeClass } from '../utils/shelfMapping';
 
 interface BookGridProps {
   novels: NovelRecord[];
+  bookmeterBooks: BookmeterBook[];
   coverMap: Record<string, string>;
   selectedCode: string | null;
+  selectedBookmeterId: string | null;
   checkedCodes: Set<string>;
   onSelect: (seriesCode: string) => void;
+  onSelectBookmeter: (bookId: string) => void;
   onToggleCheck: (seriesCode: string) => void;
 }
 
+const BookmeterCard: React.FC<{
+  book: BookmeterBook;
+  isSelected: boolean;
+  onSelect: (bookId: string) => void;
+}> = ({ book, isSelected, onSelect }) => {
+  const { t } = useI18n();
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const shelfLabelKey =
+    book.shelf === 'read'
+      ? 'nav.completed'
+      : book.shelf === 'reading'
+      ? 'nav.reading'
+      : book.shelf === 'stacked'
+      ? 'nav.stacked'
+      : 'nav.wish';
+
+  return (
+    <article
+      className={`book-card bookmeter-card ${isSelected ? 'selected' : ''}`}
+      onClick={() => onSelect(book.bookId)}
+    >
+      <div className="book-cover-frame">
+        {book.coverUrl && !imgFailed ? (
+          <img
+            className="book-cover-img"
+            src={book.coverUrl}
+            alt={book.title}
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <div
+            className="book-cover-fallback"
+            style={{
+              background: 'linear-gradient(155deg, #2d5a40, #1b3627)',
+              color: '#f5f2e9',
+            }}
+          >
+            <div className="cover-kicker" style={{ color: '#a8d5ba' }}>
+              BOOKMETER
+            </div>
+            <div className="cover-title">{book.title}</div>
+            <div className="cover-author" style={{ color: '#cbe6d4' }}>
+              {book.author}
+            </div>
+          </div>
+        )}
+
+        <div className="cover-badges">
+          <span className="badge badge-kobo" style={{ pointerEvents: 'none' }}>
+            <BookMarked size={10} />
+            {t('bm.sourceBadge')}
+          </span>
+          <span
+            className={`badge ${getBookmeterShelfBadgeClass(book.shelf)}`}
+            style={{ background: 'rgba(20, 22, 26, 0.78)', color: '#fff', backdropFilter: 'blur(4px)' }}
+          >
+            {t(shelfLabelKey)}
+          </span>
+        </div>
+      </div>
+
+      <div className="book-card-body">
+        <div className="book-card-title" title={book.title}>
+          {book.title}
+        </div>
+        <div className="book-card-author">{book.author}</div>
+
+        <div className="book-card-footer">
+          <div className="progress-row">
+            <span>{book.pageCount ? t('bm.pages', { count: book.pageCount }) : t('bm.sourceBadge')}</span>
+            {book.review && (
+              <span title={t('bm.hasReview')} style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                <MessageSquareText size={11} />
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+};
+
 export const BookGrid: React.FC<BookGridProps> = ({
   novels,
+  bookmeterBooks,
   coverMap,
   selectedCode,
+  selectedBookmeterId,
   checkedCodes,
   onSelect,
+  onSelectBookmeter,
   onToggleCheck,
 }) => {
   const { t } = useI18n();
@@ -39,7 +129,7 @@ export const BookGrid: React.FC<BookGridProps> = ({
 
         return (
           <article
-            key={novel.seriesCode}
+            key={`syosetu-${novel.seriesCode}`}
             className={`book-card ${isSelected ? 'selected' : ''}`}
             onClick={() => onSelect(novel.seriesCode)}
           >
@@ -129,6 +219,15 @@ export const BookGrid: React.FC<BookGridProps> = ({
           </article>
         );
       })}
+
+      {bookmeterBooks.map((book) => (
+        <BookmeterCard
+          key={`bm-${book.bookId}`}
+          book={book}
+          isSelected={selectedBookmeterId === book.bookId}
+          onSelect={onSelectBookmeter}
+        />
+      ))}
     </div>
   );
 };

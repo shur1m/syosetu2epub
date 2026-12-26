@@ -4,24 +4,27 @@ import {
   BookOpen,
   BookMarked,
   CheckCircle2,
-  Clock,
   Compass,
   DownloadCloud,
   FolderHeart,
+  Heart,
+  Layers,
   Library,
   PauseCircle,
   RefreshCw,
   Settings,
   Tablet,
 } from 'lucide-react';
-import { KoboDevice, NovelRecord } from '../../shared/types';
+import { BookmeterAccountStatus, BookmeterBook, KoboDevice, NovelRecord } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
+import { getNovelCanonicalShelf } from '../utils/shelfMapping';
 
 export type NavFilter =
   | 'all'
   | 'reading'
-  | 'unread'
   | 'completed'
+  | 'stacked'
+  | 'wish'
   | 'on_hold'
   | 'updates'
   | 'on_kobo'
@@ -30,6 +33,8 @@ export type NavFilter =
 
 interface SidebarProps {
   novels: NovelRecord[];
+  bookmeterBooks: BookmeterBook[];
+  bookmeterStatus: BookmeterAccountStatus | null;
   activeFilter: NavFilter;
   onSelectFilter: (filter: NavFilter) => void;
   koboDevices: KoboDevice[];
@@ -37,6 +42,9 @@ interface SidebarProps {
   onQuickSyncKoboProgress: (mountPath: string) => void;
   isSyncingKobo: boolean;
   onQuickEjectKobo: (mountPath: string) => void;
+  onOpenBookmeter: () => void;
+  onQuickSyncBookmeter: () => void;
+  isSyncingBookmeter: boolean;
   onOpenSettings: () => void;
   isMac: boolean;
 }
@@ -51,6 +59,8 @@ function formatBytesAmount(bytes?: number): string {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   novels,
+  bookmeterBooks,
+  bookmeterStatus,
   activeFilter,
   onSelectFilter,
   koboDevices,
@@ -58,16 +68,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onQuickSyncKoboProgress,
   isSyncingKobo,
   onQuickEjectKobo,
+  onOpenBookmeter,
+  onQuickSyncBookmeter,
+  isSyncingBookmeter,
   onOpenSettings,
   isMac,
 }) => {
   const { t } = useI18n();
 
+  const novelShelfCounts = {
+    reading: 0,
+    read: 0,
+    stacked: 0,
+    wish: 0,
+  };
+  for (const n of novels) {
+    const shelf = getNovelCanonicalShelf(n);
+    if (shelf) novelShelfCounts[shelf]++;
+  }
+
+  const bmShelfCounts = {
+    reading: bookmeterBooks.filter((b) => b.shelf === 'reading').length,
+    read: bookmeterBooks.filter((b) => b.shelf === 'read').length,
+    stacked: bookmeterBooks.filter((b) => b.shelf === 'stacked').length,
+    wish: bookmeterBooks.filter((b) => b.shelf === 'wish').length,
+  };
+
   const counts = {
-    all: novels.length,
-    reading: novels.filter((n) => n.readingStatus === 'reading').length,
-    unread: novels.filter((n) => n.readingStatus === 'unread').length,
-    completed: novels.filter((n) => n.readingStatus === 'completed').length,
+    all: novels.length + bookmeterBooks.length,
+    reading: novelShelfCounts.reading + bmShelfCounts.reading,
+    completed: novelShelfCounts.read + bmShelfCounts.read,
+    stacked: novelShelfCounts.stacked + bmShelfCounts.stacked,
+    wish: novelShelfCounts.wish + bmShelfCounts.wish,
     on_hold: novels.filter((n) => n.readingStatus === 'on_hold' || n.readingStatus === 'dropped').length,
     updates: novels.filter((n) => n.totalRemoteChapters > n.cachedChapters).length,
     on_kobo: novels.filter((n) => Boolean(n.koboSync?.filePath)).length,
@@ -82,6 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const shelves = Array.from(shelfCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   const primaryKobo = koboDevices[0];
   const freeAmt = formatBytesAmount(primaryKobo?.freeBytes);
+  const bmConnected = Boolean(bookmeterStatus?.userId || bookmeterStatus?.isSignedIn);
 
   return (
     <aside className="sidebar" aria-label={t('nav.section.library')}>
@@ -138,17 +171,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
             <button
               type="button"
-              id="nav-unread"
-              className={`nav-item ${activeFilter === 'unread' ? 'active' : ''}`}
-              onClick={() => onSelectFilter('unread')}
-            >
-              <Clock size={16} />
-              <span>{t('nav.unread')}</span>
-              <span className="nav-count">{counts.unread}</span>
-            </button>
-
-            <button
-              type="button"
               id="nav-completed"
               className={`nav-item ${activeFilter === 'completed' ? 'active' : ''}`}
               onClick={() => onSelectFilter('completed')}
@@ -156,6 +178,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <CheckCircle2 size={16} />
               <span>{t('nav.completed')}</span>
               <span className="nav-count">{counts.completed}</span>
+            </button>
+
+            <button
+              type="button"
+              id="nav-stacked"
+              className={`nav-item ${activeFilter === 'stacked' ? 'active' : ''}`}
+              onClick={() => onSelectFilter('stacked')}
+            >
+              <Layers size={16} />
+              <span>{t('nav.stacked')}</span>
+              <span className="nav-count">{counts.stacked}</span>
+            </button>
+
+            <button
+              type="button"
+              id="nav-wish"
+              className={`nav-item ${activeFilter === 'wish' ? 'active' : ''}`}
+              onClick={() => onSelectFilter('wish')}
+            >
+              <Heart size={16} />
+              <span>{t('nav.wish')}</span>
+              <span className="nav-count">{counts.wish}</span>
             </button>
 
             <button
@@ -233,6 +277,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <div className="sidebar-footer">
+        {/* Bookmeter Widget */}
+        <div className={`kobo-card ${bmConnected ? 'connected' : ''}`}>
+          <div className="kobo-card-header">
+            <span className={`status-dot ${bmConnected ? 'online' : ''}`} />
+            <BookMarked
+              size={14}
+              style={{ color: bmConnected ? 'var(--accent-matcha)' : 'var(--ink-muted)' }}
+            />
+            <span className="kobo-card-title">{t('bm.title')}</span>
+            {bmConnected && (
+              <span
+                className={`badge ${
+                  bookmeterStatus?.isSignedIn ? 'badge-soft-matcha' : 'badge-soft-indigo'
+                }`}
+                style={{ marginLeft: 'auto', fontSize: 9.5, padding: '1px 5px' }}
+              >
+                {bookmeterStatus?.isSignedIn ? t('bm.signedIn') : t('bm.publicOnly')}
+              </span>
+            )}
+          </div>
+          <div className="kobo-card-meta">
+            {bmConnected
+              ? t('bm.booksSynced', { count: bookmeterBooks.length })
+              : t('bm.connectHint')}
+          </div>
+          <div className="kobo-card-actions">
+            {bmConnected && (
+              <button
+                type="button"
+                id="btn-sidebar-sync-bm"
+                className="btn btn-xs btn-primary"
+                style={{ flex: 1 }}
+                disabled={isSyncingBookmeter}
+                onClick={onQuickSyncBookmeter}
+              >
+                <RefreshCw size={11} className={isSyncingBookmeter ? 'spin' : ''} />
+                {isSyncingBookmeter ? t('bm.syncing') : t('bm.syncNow')}
+              </button>
+            )}
+            <button
+              type="button"
+              id="btn-open-bookmeter"
+              className="btn btn-xs"
+              style={bmConnected ? undefined : { flex: 1 }}
+              onClick={onOpenBookmeter}
+            >
+              {bmConnected ? t('bm.manage') : t('bm.connect')}
+            </button>
+          </div>
+        </div>
+
+        {/* Kobo Widget */}
         <div className={`kobo-card ${primaryKobo ? 'connected' : ''}`}>
           <div className="kobo-card-header">
             <span className={`status-dot ${primaryKobo ? 'online' : ''}`} />

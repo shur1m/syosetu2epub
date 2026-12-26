@@ -18,6 +18,7 @@ interface SettingsModalProps {
   onPickFolder: (title: string) => Promise<string | null>;
   onImportCliLibrary: () => Promise<void>;
   onExportBackup: () => Promise<void>;
+  onOpenBookmeter?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -27,6 +28,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onPickFolder,
   onImportCliLibrary,
   onExportBackup,
+  onOpenBookmeter,
 }) => {
   const { t } = useI18n();
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
@@ -284,6 +286,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
               />
             </label>
+          </div>
+
+          <div className="section-card">
+            <div className="section-card-title">{t('settings.bookmeterSection')}</div>
+            <div className="field">
+              <label>{t('bm.userIdLabel')}</label>
+              <input
+                type="text"
+                className="input mono"
+                style={{ fontSize: 12.5 }}
+                placeholder={t('bm.userIdPlaceholder')}
+                value={draft.bookmeterUserId || ''}
+                onChange={(e) => setDraft({ ...draft, bookmeterUserId: e.target.value })}
+              />
+              <span className="muted" style={{ fontSize: 11.5 }}>
+                {t('bm.userIdHint')}
+              </span>
+            </div>
+
+            <label className="toggle-row">
+              <span>
+                {t('bm.autoSyncTitle')}
+                <small>{t('bm.autoSyncSub')}</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={draft.bookmeterAutoSync}
+                onChange={(e) => setDraft({ ...draft, bookmeterAutoSync: e.target.checked })}
+              />
+            </label>
+
+            {onOpenBookmeter && (
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    onClose();
+                    onOpenBookmeter();
+                  }}
+                >
+                  {t('settings.bookmeterOpenManager')}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="section-card">

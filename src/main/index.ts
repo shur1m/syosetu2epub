@@ -1,9 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import {
   AddNovelRequest,
   AppSettings,
+  BookmeterAccountStatus,
+  BookmeterBook,
+  BookmeterSearchItem,
+  BookmeterShelf,
   ContinueDownloadRequest,
   CoverPalette,
   DiscoverQuery,
@@ -11,6 +15,7 @@ import {
   KoboDevice,
   NovelRecord,
 } from '../shared/types';
+import { BookmeterService } from './services/bookmeterService';
 import { CoverService } from './services/coverService';
 import { DownloadManager } from './services/downloadManager';
 import { buildEbook } from './services/epubBuilder';
@@ -19,19 +24,139 @@ import { LibraryStore } from './services/libraryStore';
 import { sanitizeFilename } from './services/paths';
 import { SyosetuDiscoveryService } from './services/syosetuDiscoveryService';
 
+const BOOKMETER_PARTITION = 'persist:bookmeter';
+
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore;
 let coverService: CoverService;
 let downloadManager: DownloadManager;
 let koboService: KoboService;
 let discoveryService: SyosetuDiscoveryService;
+let bookmeterService: BookmeterService;
 let koboPollTimer: NodeJS.Timeout | null = null;
+let bookmeterSyncTimer: NodeJS.Timeout | null = null;
 let lastKoboSignature = '';
 
 function notifyLibraryChanged(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('event:libraryChanged');
   }
+}
+
+function notifyBookmeterChanged(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('event:bookmeterChanged');
+  }
+}
+
+async function getBookmeterCookieHeader(): Promise<string> {
+  const ses = session.fromPartition(BOOKMETER_PARTITION);
+  const cookies = await ses.cookies.get({ url: 'https://bookmeter.com' });
+  return cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+}
+
+async function openBookmeterLoginWindow(): Promise<BookmeterAccountStatus> {
+  return new Promise((resolve) => {
+    const loginWin = new BrowserWindow({
+      width: 520,
+      height: 740,
+      parent: mainWindow || undefined,
+      modal: false,
+      title: 'Sign in to Bookmeter (読書メーター)',
+      webPreferences: {
+        partition: BOOKMETER_PARTITION,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    let settled = false;
+
+    const checkSignedIn = async () => {
+      if (settled) return;
+      try {
+        const cookieHeader = await getBookmeterCookieHeader();
+        if (!cookieHeader) return;
+        const profile = await bookmeterService.detectSignedInProfile(cookieHeader);
+        if (profile?.userId) {
+          settled = true;
+          bookmeterService.setSessionAccount({
+            userId: profile.userId,
+            userName: profile.userName,
+            avatarUrl: profile.avatarUrl,
+            isSignedIn: true,
+          });
+          if (!loginWin.isDestroyed()) {
+            loginWin.close();
+          }
+          try {
+            await bookmeterService.syncShelves(profile.userId, cookieHeader);
+          } catch {
+            // Keep signed-in status even if initial shelf sync fails
+          }
+          notifyBookmeterChanged();
+          resolve(bookmeterService.getStatus());
+        }
+      } catch {
+        // ignore transient navigation checks
+      }
+    };
+
+    loginWin.webContents.on('did-navigate', (_e, url) => {
+      if (url.includes('bookmeter.com') && !url.includes('/login')) {
+        checkSignedIn();
+      }
+    });
+    loginWin.webContents.on('did-finish-load', () => {
+      const current = loginWin.webContents.getURL();
+      if (current.includes('bookmeter.com') && !current.includes('/login')) {
+        checkSignedIn();
+      }
+    });
+
+    loginWin.on('closed', async () => {
+      if (!settled) {
+        settled = true;
+        // Final check in case user signed in right before closing
+        try {
+          const cookieHeader = await getBookmeterCookieHeader();
+          const profile = await bookmeterService.detectSignedInProfile(cookieHeader);
+          if (profile?.userId) {
+            bookmeterService.setSessionAccount({
+              userId: profile.userId,
+              userName: profile.userName,
+              avatarUrl: profile.avatarUrl,
+              isSignedIn: true,
+            });
+            notifyBookmeterChanged();
+          }
+        } catch {
+          // ignore
+        }
+        resolve(bookmeterService.getStatus());
+      }
+    });
+
+    loginWin.loadURL('https://bookmeter.com/login');
+  });
+}
+
+function startBookmeterAutoSync(): void {
+  const runAutoSync = async () => {
+    try {
+      const settings = store.getSettings();
+      if (!settings.bookmeterAutoSync) return;
+      const status = bookmeterService.getStatus();
+      if (!status.userId) return;
+      await bookmeterService.syncShelves(status.userId);
+      notifyBookmeterChanged();
+    } catch {
+      // ignore background auto-sync errors
+    }
+  };
+
+  setTimeout(runAutoSync, 3500);
+  bookmeterSyncTimer = setInterval(runAutoSync, 30 * 60 * 1000);
 }
 
 function createWindow(): void {
@@ -403,6 +528,44 @@ function registerIpcHandlers(): void {
     discoveryService.getPersonalizedRecommendations()
   );
 
+  // Bookmeter (読書メーター)
+  ipcMain.handle('bookmeter:status', () => bookmeterService.getStatus());
+  ipcMain.handle('bookmeter:books', () => bookmeterService.listBooks());
+  ipcMain.handle('bookmeter:sync', async (_e, userId?: string) => {
+    const res = await bookmeterService.syncShelves(userId);
+    notifyBookmeterChanged();
+    return res;
+  });
+  ipcMain.handle('bookmeter:signIn', () => openBookmeterLoginWindow());
+  ipcMain.handle('bookmeter:signOut', async () => {
+    const ses = session.fromPartition(BOOKMETER_PARTITION);
+    await ses.clearStorageData({ storages: ['cookies'] });
+    const status = bookmeterService.setSessionAccount({ isSignedIn: false });
+    notifyBookmeterChanged();
+    return status;
+  });
+  ipcMain.handle('bookmeter:search', (_e, keyword: string, page?: number) =>
+    bookmeterService.searchBooks(keyword, page)
+  );
+  ipcMain.handle('bookmeter:recommendations', () => bookmeterService.getRecommendations());
+  ipcMain.handle(
+    'bookmeter:setShelf',
+    async (
+      _e,
+      book: BookmeterSearchItem | BookmeterBook,
+      shelf: BookmeterShelf,
+      review?: string
+    ) => {
+      const res = await bookmeterService.setBookShelf(book, shelf, review);
+      notifyBookmeterChanged();
+      return res;
+    }
+  );
+  ipcMain.handle('bookmeter:remove', (_e, bookId: string) => {
+    bookmeterService.removeBook(bookId);
+    notifyBookmeterChanged();
+  });
+
   // Kobo
   ipcMain.handle('kobo:detect', () => koboService.detectDevices());
   ipcMain.handle('kobo:books', (_e, mountPath: string) => koboService.readKoboBooks(mountPath));
@@ -488,6 +651,9 @@ app.whenReady().then(() => {
   downloadManager = new DownloadManager(store);
   koboService = new KoboService(store);
   discoveryService = new SyosetuDiscoveryService(store);
+  bookmeterService = new BookmeterService(store, {
+    cookieProvider: getBookmeterCookieHeader,
+  });
 
   downloadManager.onProgress((progress) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -499,6 +665,7 @@ app.whenReady().then(() => {
   buildAppMenu();
   createWindow();
   startKoboPolling();
+  startBookmeterAutoSync();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -511,6 +678,10 @@ app.on('window-all-closed', () => {
   if (koboPollTimer) {
     clearInterval(koboPollTimer);
     koboPollTimer = null;
+  }
+  if (bookmeterSyncTimer) {
+    clearInterval(bookmeterSyncTimer);
+    bookmeterSyncTimer = null;
   }
   if (process.platform !== 'darwin') {
     app.quit();

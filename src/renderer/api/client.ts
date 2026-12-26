@@ -1,6 +1,10 @@
 import {
   AddNovelRequest,
   AppSettings,
+  BookmeterAccountStatus,
+  BookmeterBook,
+  BookmeterSearchItem,
+  BookmeterShelf,
   ChapterContentView,
   ContinueDownloadRequest,
   CoverPalette,
@@ -31,6 +35,7 @@ function createBrowserPreviewApi(): DesktopAPI {
   const progressListeners = new Set<(p: DownloadTaskProgress) => void>();
   const libraryListeners = new Set<() => void>();
   const koboListeners = new Set<(d: KoboDevice[]) => void>();
+  const bookmeterListeners = new Set<() => void>();
 
   let settings: AppSettings = {
     language: 'en',
@@ -47,7 +52,63 @@ function createBrowserPreviewApi(): DesktopAPI {
     koboPreferKepub: true,
     koboCustomMountPath: '',
     autoSyncKoboProgressOnConnect: true,
+    bookmeterUserId: '1048291',
+    bookmeterAutoSync: true,
   };
+
+  let bookmeterSignedIn = true;
+  let bookmeterBooks: BookmeterBook[] = [
+    {
+      bookId: '21401982',
+      title: '成瀬は天下を取りにいく',
+      author: '宮島未奈',
+      pageCount: 208,
+      url: 'https://bookmeter.com/books/21401982',
+      shelf: 'read',
+      readDate: now,
+      review: '爽快で読後感が最高だった。続編も読みたい！',
+      registrationsCount: 48200,
+      reviewsCount: 16400,
+      syncedAt: now,
+      pushedToRemote: true,
+    },
+    {
+      bookId: '19842105',
+      title: 'プロジェクト・ヘイル・メアリー 上',
+      author: 'アンディ・ウィアー',
+      pageCount: 368,
+      url: 'https://bookmeter.com/books/19842105',
+      shelf: 'reading',
+      registrationsCount: 29400,
+      reviewsCount: 9800,
+      syncedAt: now,
+      pushedToRemote: true,
+    },
+    {
+      bookId: '17543210',
+      title: '三体',
+      author: '劉慈欣',
+      pageCount: 448,
+      url: 'https://bookmeter.com/books/17543210',
+      shelf: 'stacked',
+      registrationsCount: 54100,
+      reviewsCount: 18900,
+      syncedAt: now,
+      pushedToRemote: true,
+    },
+    {
+      bookId: '22014833',
+      title: '成瀬は信じた道をいく',
+      author: '宮島未奈',
+      pageCount: 216,
+      url: 'https://bookmeter.com/books/22014833',
+      shelf: 'wish',
+      registrationsCount: 31500,
+      reviewsCount: 11200,
+      syncedAt: now,
+      pushedToRemote: true,
+    },
+  ];
 
   let koboConnected = true;
 
@@ -179,7 +240,7 @@ function createBrowserPreviewApi(): DesktopAPI {
         arc: '序章',
         cached: true,
       })),
-      readingStatus: 'unread',
+      readingStatus: 'stacked',
       currentChapter: 0,
       readingPercent: 0,
       notes: '',
@@ -730,6 +791,213 @@ function createBrowserPreviewApi(): DesktopAPI {
         items: base.items.filter((i) => !owned.has(i.seriesCode)).slice(0, 6),
       };
     },
+    getBookmeterStatus: async (): Promise<BookmeterAccountStatus> => {
+      const counts: Record<BookmeterShelf, number> = { read: 0, reading: 0, stacked: 0, wish: 0 };
+      for (const b of bookmeterBooks) counts[b.shelf] += 1;
+      return {
+        userId: settings.bookmeterUserId,
+        userName: settings.bookmeterUserId ? '読書好きユーザー' : undefined,
+        isSignedIn: bookmeterSignedIn,
+        autoSync: settings.bookmeterAutoSync,
+        lastSyncedAt: now,
+        counts,
+      };
+    },
+    getBookmeterBooks: async () => [...bookmeterBooks],
+    syncBookmeter: async (userId?: string) => {
+      if (userId) settings = { ...settings, bookmeterUserId: userId.replace(/^.*users\//, '').replace(/\D.*/, '') };
+      const counts: Record<BookmeterShelf, number> = { read: 0, reading: 0, stacked: 0, wish: 0 };
+      for (const b of bookmeterBooks) counts[b.shelf] += 1;
+      bookmeterListeners.forEach((cb) => cb());
+      return {
+        status: {
+          userId: settings.bookmeterUserId,
+          userName: '読書好きユーザー',
+          isSignedIn: bookmeterSignedIn,
+          autoSync: settings.bookmeterAutoSync,
+          lastSyncedAt: new Date().toISOString(),
+          counts,
+        },
+        totalSynced: bookmeterBooks.length,
+        counts,
+      };
+    },
+    signInBookmeter: async () => {
+      bookmeterSignedIn = true;
+      if (!settings.bookmeterUserId) settings = { ...settings, bookmeterUserId: '1048291' };
+      const counts: Record<BookmeterShelf, number> = { read: 0, reading: 0, stacked: 0, wish: 0 };
+      for (const b of bookmeterBooks) counts[b.shelf] += 1;
+      bookmeterListeners.forEach((cb) => cb());
+      return {
+        userId: settings.bookmeterUserId,
+        userName: '読書好きユーザー',
+        isSignedIn: true,
+        autoSync: settings.bookmeterAutoSync,
+        lastSyncedAt: new Date().toISOString(),
+        counts,
+      };
+    },
+    signOutBookmeter: async () => {
+      bookmeterSignedIn = false;
+      const counts: Record<BookmeterShelf, number> = { read: 0, reading: 0, stacked: 0, wish: 0 };
+      for (const b of bookmeterBooks) counts[b.shelf] += 1;
+      bookmeterListeners.forEach((cb) => cb());
+      return {
+        userId: settings.bookmeterUserId,
+        userName: '読書好きユーザー',
+        isSignedIn: false,
+        autoSync: settings.bookmeterAutoSync,
+        lastSyncedAt: now,
+        counts,
+      };
+    },
+    searchBookmeter: async (keyword: string, page = 1) => {
+      const bmCatalog: BookmeterSearchItem[] = [
+        {
+          bookId: '21401982',
+          title: '成瀬は天下を取りにいく',
+          author: '宮島未奈',
+          pageCount: 208,
+          url: 'https://bookmeter.com/books/21401982',
+          registrationsCount: 48200,
+          reviewsCount: 16400,
+        },
+        {
+          bookId: '22014833',
+          title: '成瀬は信じた道をいく',
+          author: '宮島未奈',
+          pageCount: 216,
+          url: 'https://bookmeter.com/books/22014833',
+          registrationsCount: 31500,
+          reviewsCount: 11200,
+        },
+        {
+          bookId: '20714511',
+          title: '方舟',
+          author: '夕木春央',
+          pageCount: 304,
+          url: 'https://bookmeter.com/books/20714511',
+          registrationsCount: 38900,
+          reviewsCount: 14100,
+        },
+        {
+          bookId: '21988102',
+          title: 'カフネ',
+          author: '阿部暁子',
+          pageCount: 288,
+          url: 'https://bookmeter.com/books/21988102',
+          registrationsCount: 27800,
+          reviewsCount: 9500,
+        },
+        {
+          bookId: '18502911',
+          title: 'コンビニ人間',
+          author: '村田沙耶香',
+          pageCount: 162,
+          url: 'https://bookmeter.com/books/18502911',
+          registrationsCount: 92400,
+          reviewsCount: 28700,
+        },
+        {
+          bookId: '20987412',
+          title: '変な家',
+          author: '雨穴',
+          pageCount: 240,
+          url: 'https://bookmeter.com/books/20987412',
+          registrationsCount: 64200,
+          reviewsCount: 21300,
+        },
+      ];
+      const q = keyword.trim().toLowerCase();
+      const filtered = q
+        ? bmCatalog.filter((b) => `${b.title} ${b.author}`.toLowerCase().includes(q))
+        : bmCatalog;
+      return {
+        query: keyword,
+        page,
+        items: filtered.map((item) => ({
+          ...item,
+          currentShelf: bookmeterBooks.find((b) => b.bookId === item.bookId)?.shelf,
+        })),
+      };
+    },
+    getBookmeterRecommendations: async () => {
+      const bmRecs: BookmeterSearchItem[] = [
+        {
+          bookId: '20714511',
+          title: '方舟',
+          author: '夕木春央',
+          pageCount: 304,
+          url: 'https://bookmeter.com/books/20714511',
+          registrationsCount: 38900,
+          reviewsCount: 14100,
+        },
+        {
+          bookId: '21988102',
+          title: 'カフネ',
+          author: '阿部暁子',
+          pageCount: 288,
+          url: 'https://bookmeter.com/books/21988102',
+          registrationsCount: 27800,
+          reviewsCount: 9500,
+        },
+        {
+          bookId: '18502911',
+          title: 'コンビニ人間',
+          author: '村田沙耶香',
+          pageCount: 162,
+          url: 'https://bookmeter.com/books/18502911',
+          registrationsCount: 92400,
+          reviewsCount: 28700,
+        },
+        {
+          bookId: '20987412',
+          title: '変な家',
+          author: '雨穴',
+          pageCount: 240,
+          url: 'https://bookmeter.com/books/20987412',
+          registrationsCount: 64200,
+          reviewsCount: 21300,
+        },
+      ];
+      return {
+        basedOnAuthors: ['宮島未奈', 'アンディ・ウィアー'],
+        items: bmRecs.map((item) => ({
+          ...item,
+          currentShelf: bookmeterBooks.find((b) => b.bookId === item.bookId)?.shelf,
+        })),
+      };
+    },
+    setBookmeterBookShelf: async (book, shelf, review) => {
+      const updated: BookmeterBook = {
+        bookId: book.bookId,
+        title: book.title,
+        author: book.author,
+        coverUrl: book.coverUrl,
+        pageCount: book.pageCount,
+        url: book.url,
+        shelf,
+        review: review !== undefined ? review : 'review' in book ? book.review : undefined,
+        readDate: shelf === 'read' ? new Date().toISOString() : undefined,
+        registrationsCount: book.registrationsCount,
+        reviewsCount: book.reviewsCount,
+        syncedAt: new Date().toISOString(),
+        pushedToRemote: bookmeterSignedIn,
+      };
+      bookmeterBooks = [updated, ...bookmeterBooks.filter((b) => b.bookId !== book.bookId)];
+      bookmeterListeners.forEach((cb) => cb());
+      return {
+        book: updated,
+        syncedToRemote: bookmeterSignedIn,
+        message: bookmeterSignedIn
+          ? 'Synced to your Bookmeter account.'
+          : 'Saved locally. Sign in to Bookmeter to push updates.',
+      };
+    },
+    removeBookmeterBook: async (bookId) => {
+      bookmeterBooks = bookmeterBooks.filter((b) => b.bookId !== bookId);
+      bookmeterListeners.forEach((cb) => cb());
+    },
     detectKoboDevices: async () => getDemoDevices(),
     getKoboBooks: async (): Promise<KoboBookEntry[]> => [
       {
@@ -846,6 +1114,10 @@ function createBrowserPreviewApi(): DesktopAPI {
       return () => koboListeners.delete(cb);
     },
     onKoboProgressSynced: () => () => {},
+    onBookmeterChanged: (cb) => {
+      bookmeterListeners.add(cb);
+      return () => bookmeterListeners.delete(cb);
+    },
   };
 }
 

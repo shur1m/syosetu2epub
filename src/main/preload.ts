@@ -2,6 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import {
   AddNovelRequest,
   AppSettings,
+  BookmeterBook,
+  BookmeterSearchItem,
+  BookmeterShelf,
   ContinueDownloadRequest,
   CoverPalette,
   DesktopAPI,
@@ -63,6 +66,22 @@ const api: DesktopAPI = {
   discoverSearch: (query: DiscoverQuery) => ipcRenderer.invoke('discover:search', query),
   getPersonalizedRecommendations: () => ipcRenderer.invoke('discover:recommendations'),
 
+  // Bookmeter
+  getBookmeterStatus: () => ipcRenderer.invoke('bookmeter:status'),
+  getBookmeterBooks: () => ipcRenderer.invoke('bookmeter:books'),
+  syncBookmeter: (userId?: string) => ipcRenderer.invoke('bookmeter:sync', userId),
+  signInBookmeter: () => ipcRenderer.invoke('bookmeter:signIn'),
+  signOutBookmeter: () => ipcRenderer.invoke('bookmeter:signOut'),
+  searchBookmeter: (keyword: string, page?: number) =>
+    ipcRenderer.invoke('bookmeter:search', keyword, page),
+  getBookmeterRecommendations: () => ipcRenderer.invoke('bookmeter:recommendations'),
+  setBookmeterBookShelf: (
+    book: BookmeterSearchItem | BookmeterBook,
+    shelf: BookmeterShelf,
+    review?: string
+  ) => ipcRenderer.invoke('bookmeter:setShelf', book, shelf, review),
+  removeBookmeterBook: (bookId: string) => ipcRenderer.invoke('bookmeter:remove', bookId),
+
   // Kobo
   detectKoboDevices: () => ipcRenderer.invoke('kobo:detect'),
   getKoboBooks: (mountPath: string) => ipcRenderer.invoke('kobo:books', mountPath),
@@ -105,6 +124,11 @@ const api: DesktopAPI = {
     ) => callback(payload);
     ipcRenderer.on('event:koboProgressSynced', handler);
     return () => ipcRenderer.removeListener('event:koboProgressSynced', handler);
+  },
+  onBookmeterChanged: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on('event:bookmeterChanged', handler);
+    return () => ipcRenderer.removeListener('event:bookmeterChanged', handler);
   },
 };
 

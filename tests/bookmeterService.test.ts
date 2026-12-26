@@ -1,0 +1,284 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BookmeterService,
+  parseBookmeterBooksHtml,
+  parseBookmeterShelfJson,
+  parseBookmeterUserId,
+} from '../src/main/services/bookmeterService';
+import { LibraryStore } from '../src/main/services/libraryStore';
+import { getNovelCanonicalShelf } from '../src/renderer/utils/shelfMapping';
+import { NovelRecord } from '../src/shared/types';
+
+function createMockResponse(
+  body: string | unknown,
+  options: { status?: number; contentType?: string } = {}
+): Response {
+  const status = options.status ?? 200;
+  const isJson = typeof body !== 'string';
+  const contentType = options.contentType ?? (isJson ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8');
+  const text = isJson ? JSON.stringify(body) : body;
+  return new Response(text, {
+    status,
+    headers: { 'content-type': contentType },
+  });
+}
+
+describe('Bookmeter parsers & helpers', () => {
+  it('parses Bookmeter user IDs from numbers and profile URLs', () => {
+    expect(parseBookmeterUserId('123456')).toBe('123456');
+    expect(parseBookmeterUserId('  9876543  ')).toBe('9876543');
+    expect(parseBookmeterUserId('https://bookmeter.com/users/424242/books/read')).toBe('424242');
+    expect(() => parseBookmeterUserId('')).toThrow();
+    expect(() => parseBookmeterUserId('https://example.com/foo')).toThrow();
+  });
+
+  it('parses Bookmeter shelf JSON resources across formats', () => {
+    const syncedAt = '2026-12-26T12:00:00.000Z';
+    const payload = {
+      resources: [
+        {
+          book: {
+            id: 21401982,
+            title: '成瀬は天下を取りにいく',
+            author: { name: '宮島未奈' },
+            image_url: '//cdn.bookmeter.com/cover1.jpg',
+            page: 208,
+            registration_count: 48200,
+            reviews_count: 16400,
+          },
+          created_at: '2026-10-01',
+          contents: 'とても面白かった！',
+        },
+        {
+          book: {
+            id: 17543210,
+            title: '三体',
+            authors: [{ name: '劉慈欣' }, { name: '大森望' }],
+            image_url: '/assets/noimage.png',
+            page: 448,
+          },
+        },
+      ],
+    };
+
+    const books = parseBookmeterShelfJson(payload, 'read', syncedAt);
+    expect(books).toHaveLength(2);
+    expect(books[0]).toMatchObject({
+      bookId: '21401982',
+      title: '成瀬は天下を取りにいく',
+      author: '宮島未奈',
+      coverUrl: 'https://cdn.bookmeter.com/cover1.jpg',
+      pageCount: 208,
+      shelf: 'read',
+      review: 'とても面白かった！',
+      registrationsCount: 48200,
+      reviewsCount: 16400,
+    });
+    expect(books[1].author).toBe('劉慈欣, 大森望');
+    expect(books[1].coverUrl).toBeUndefined();
+  });
+
+  it('parses Bookmeter search & ranking HTML book lists', () => {
+    const html = `
+      <ul class="book-list">
+        <li class="group__book">
+          <div class="book__thumbnail">
+            <a href="/books/19842105"><img src="https://cdn.bookmeter.com/phm.jpg" /></a>
+          </div>
+          <div class="detail__title"><a href="/books/19842105">プロジェクト・ヘイル・メアリー 上</a></div>
+          <div class="detail__authors"><a href="/search?keyword=test">アンディ・ウィアー</a></div>
+          <div class="detail__page">368ページ</div>
+          <div class="detail__registration-count">29,400</div>
+          <div class="detail__review-count">9,800</div>
+        </li>
+      </ul>
+    `;
+    const items = parseBookmeterBooksHtml(html);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      bookId: '19842105',
+      title: 'プロジェクト・ヘイル・メアリー 上',
+      author: 'アンディ・ウィアー',
+      coverUrl: 'https://cdn.bookmeter.com/phm.jpg',
+      pageCount: 368,
+      registrationsCount: 29400,
+      reviewsCount: 9800,
+      url: 'https://bookmeter.com/books/19842105',
+    });
+  });
+
+  it('maps Syosetu web fictions cleanly to the 4 unified shelves', () => {
+    const base = {
+      readingStatus: 'reading',
+      cachedChapters: 10,
+    } as NovelRecord;
+
+    expect(getNovelCanonicalShelf({ ...base, readingStatus: 'reading' })).toBe('reading');
+    expect(getNovelCanonicalShelf({ ...base, readingStatus: 'completed' })).toBe('read');
+    expect(getNovelCanonicalShelf({ ...base, readingStatus: 'stacked' })).toBe('stacked');
+    expect(getNovelCanonicalShelf({ ...base, readingStatus: 'wish' })).toBe('wish');
+    expect(getNovelCanonicalShelf({ ...base, readingStatus: 'unread', cachedChapters: 5 })).toBe('stacked');
+    expect(getNovelCanonicalShelf({ ...base, readingStatus: 'unread', cachedChapters: 0 })).toBe('wish');
+    expect(getNovelCanonicalShelf({ ...base, readingStatus: 'on_hold' })).toBeNull();
+  });
+});
+
+describe('BookmeterService', () => {
+  let tmpDir: string;
+  let store: LibraryStore;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syosetu-bm-test-'));
+    store = new LibraryStore(tmpDir);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('syncs all 4 shelves independently and persists to bookmeter.json', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === 'https://bookmeter.com/users/555123') {
+        return createMockResponse('<html><title>テスト読者の読書メーター</title><h1 class="user-header__name">テスト読者</h1></html>');
+      }
+      if (url.includes('/books/reading.json')) {
+        return createMockResponse({
+          resources: [{ book: { id: 101, title: '読書中の本', author: { name: '著者A' }, page: 300 } }],
+        });
+      }
+      if (url.includes('/books/read.json')) {
+        return createMockResponse({
+          resources: [{ book: { id: 102, title: '読んだ本', author: { name: '著者B' }, page: 220 } }],
+        });
+      }
+      if (url.includes('/books/stacked.json')) {
+        // Test HTML fallback when JSON returns 404
+        return createMockResponse('Not Found', { status: 404, contentType: 'text/plain' });
+      }
+      if (url.includes('/books/stacked?page=1')) {
+        return createMockResponse(`
+          <ul class="book-list">
+            <li class="group__book">
+              <div class="detail__title"><a href="/books/103">積読の本</a></div>
+              <div class="detail__authors">著者C</div>
+              <div class="detail__page">410</div>
+            </li>
+          </ul>
+        `);
+      }
+      if (url.includes('/books/wish.json')) {
+        return createMockResponse({
+          resources: [{ book: { id: 104, title: '読みたい本', author: { name: '著者D' }, page: 180 } }],
+        });
+      }
+      return createMockResponse({ resources: [] });
+    });
+
+    const service = new BookmeterService(store, { fetchImpl: fetchMock as any });
+    const result = await service.syncShelves('https://bookmeter.com/users/555123');
+
+    expect(result.totalSynced).toBe(4);
+    expect(result.counts).toEqual({ reading: 1, read: 1, stacked: 1, wish: 1 });
+    expect(result.status.userId).toBe('555123');
+    expect(result.status.userName).toBe('テスト読者');
+
+    // Verify separate persistence file & no cross-pollution of Syosetu library
+    expect(store.listNovels()).toHaveLength(0);
+    const reloaded = new BookmeterService(store, { fetchImpl: fetchMock as any });
+    expect(reloaded.listBooks()).toHaveLength(4);
+    expect(reloaded.getCounts()).toEqual({ reading: 1, read: 1, stacked: 1, wish: 1 });
+  });
+
+  it('searches Bookmeter with caching and generates author + ranking recommendations excluding owned books', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/search?keyword=')) {
+        return createMockResponse(`
+          <ul class="book-list">
+            <li class="group__book">
+              <div class="detail__title"><a href="/books/102">読んだ本</a></div>
+              <div class="detail__authors">宮島未奈</div>
+            </li>
+            <li class="group__book">
+              <div class="detail__title"><a href="/books/202">続・成瀬の物語</a></div>
+              <div class="detail__authors">宮島未奈</div>
+              <div class="detail__page">240</div>
+            </li>
+          </ul>
+        `);
+      }
+      if (url.includes('/rankings/monthly')) {
+        return createMockResponse(`
+          <ul class="book-list">
+            <li class="group__book">
+              <div class="detail__title"><a href="/books/303">今月の人気ミステリー</a></div>
+              <div class="detail__authors">人気作家</div>
+              <div class="detail__page">310</div>
+            </li>
+          </ul>
+        `);
+      }
+      return createMockResponse('');
+    });
+
+    const service = new BookmeterService(store, { fetchImpl: fetchMock as any });
+    await service.setBookShelf(
+      { bookId: '102', title: '読んだ本', author: '宮島未奈', url: 'https://bookmeter.com/books/102' },
+      'read'
+    );
+
+    const search1 = await service.searchBooks('宮島未奈', 1);
+    expect(search1.items).toHaveLength(2);
+    expect(search1.items[0].currentShelf).toBe('read');
+    expect(search1.items[1].currentShelf).toBeUndefined();
+
+    // Second identical search hits cache
+    const callsBefore = fetchMock.mock.calls.length;
+    await service.searchBooks('宮島未奈', 1);
+    expect(fetchMock.mock.calls.length).toBe(callsBefore);
+
+    const recs = await service.getRecommendations();
+    expect(recs.basedOnAuthors).toContain('宮島未奈');
+    expect(recs.items.map((i) => i.bookId)).toEqual(['202', '303']);
+  });
+
+  it('pushes shelf & review updates with CSRF token when signed in, and saves locally when signed out', async () => {
+    const postedBodies: Array<{ url: string; body: string }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        postedBodies.push({ url, body: String(init.body || '') });
+        return createMockResponse('OK', { status: 200 });
+      }
+      return createMockResponse(
+        '<html><head><meta name="csrf-token" content="csrf-secret-xyz" /></head><body></body></html>'
+      );
+    });
+
+    const service = new BookmeterService(store, {
+      fetchImpl: fetchMock as any,
+      cookieProvider: async () => '_bookmeter_session=validtoken',
+    });
+
+    // Unsigned -> local only
+    const localRes = await service.setBookShelf(
+      { bookId: '999', title: 'ローカル本', author: '作者', url: 'https://bookmeter.com/books/999' },
+      'wish'
+    );
+    expect(localRes.syncedToRemote).toBe(false);
+    expect(postedBodies).toHaveLength(0);
+
+    // Signed in -> two-way CSRF push
+    service.setSessionAccount({ userId: '555', isSignedIn: true });
+    const remoteRes = await service.setBookShelf(
+      { bookId: '999', title: 'ローカル本', author: '作者', url: 'https://bookmeter.com/books/999' },
+      'read',
+      '素晴らしい一冊でした'
+    );
+    expect(remoteRes.syncedToRemote).toBe(true);
+    expect(postedBodies).toHaveLength(1);
+    expect(postedBodies[0].url).toBe('https://bookmeter.com/books/999/read');
+    expect(postedBodies[0].body).toContain('authenticity_token=csrf-secret-xyz');
+  });
+});

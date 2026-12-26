@@ -1,4 +1,12 @@
-export type ReadingStatus = 'unread' | 'reading' | 'completed' | 'on_hold' | 'dropped';
+export type BookmeterShelf = 'read' | 'reading' | 'stacked' | 'wish';
+export type ReadingStatus =
+  | 'reading'
+  | 'completed'
+  | 'stacked'
+  | 'wish'
+  | 'unread'
+  | 'on_hold'
+  | 'dropped';
 export type WritingDirection = 'vertical' | 'horizontal';
 export type SpacingMode = 'original' | 'smart' | 'compact';
 export type ExportFormat = 'epub' | 'kepub';
@@ -6,6 +14,67 @@ export type PublicationStatus = 'ongoing' | 'completed' | 'short_story' | 'unkno
 export type ThemeMode = 'system' | 'light' | 'dark' | 'eink' | 'matcha' | 'aizome' | 'sakura';
 export type AppLanguage = 'en' | 'ja';
 export type CoverPalette = 'indigo' | 'vermilion' | 'matcha' | 'sumi' | 'plum' | 'ochre';
+
+export interface BookmeterBook {
+  bookId: string;
+  title: string;
+  author: string;
+  coverUrl?: string;
+  pageCount?: number;
+  url: string;
+  shelf: BookmeterShelf;
+  readDate?: string;
+  review?: string;
+  registrationsCount?: number;
+  reviewsCount?: number;
+  syncedAt: string;
+  pushedToRemote?: boolean;
+}
+
+export interface BookmeterAccountStatus {
+  userId: string;
+  userName?: string;
+  avatarUrl?: string;
+  isSignedIn: boolean;
+  autoSync: boolean;
+  lastSyncedAt?: string;
+  counts: Record<BookmeterShelf, number>;
+}
+
+export interface BookmeterSearchItem {
+  bookId: string;
+  title: string;
+  author: string;
+  coverUrl?: string;
+  pageCount?: number;
+  url: string;
+  registrationsCount?: number;
+  reviewsCount?: number;
+  currentShelf?: BookmeterShelf;
+}
+
+export interface BookmeterSearchResult {
+  query: string;
+  page: number;
+  items: BookmeterSearchItem[];
+}
+
+export interface BookmeterRecommendationsResult {
+  basedOnAuthors: string[];
+  items: BookmeterSearchItem[];
+}
+
+export interface BookmeterSyncResult {
+  status: BookmeterAccountStatus;
+  totalSynced: number;
+  counts: Record<BookmeterShelf, number>;
+}
+
+export interface BookmeterPushResult {
+  book: BookmeterBook;
+  syncedToRemote: boolean;
+  message: string;
+}
 
 export type DiscoverOrder =
   | 'dailypoint'
@@ -171,6 +240,8 @@ export interface AppSettings {
   koboPreferKepub: boolean;
   koboCustomMountPath: string; // Optional manual Kobo mount path for testing or custom mount points
   autoSyncKoboProgressOnConnect: boolean;
+  bookmeterUserId: string;
+  bookmeterAutoSync: boolean;
 }
 
 export interface KoboDevice {
@@ -229,6 +300,7 @@ export interface AddNovelRequest {
   urlOrCode: string;
   sourceSiteHint?: 'ncode' | 'novel18';
   downloadMode: 'all' | 'range' | 'first_n' | 'metadata_only';
+  initialReadingStatus?: ReadingStatus;
   minChapter?: number;
   maxChapter?: number;
   firstN?: number;
@@ -318,6 +390,21 @@ export interface DesktopAPI {
   discoverSearch: (query: DiscoverQuery) => Promise<DiscoverSearchResult>;
   getPersonalizedRecommendations: () => Promise<PersonalizedRecommendationResult>;
 
+  // Bookmeter (読書メーター) — separate from web fictions
+  getBookmeterStatus: () => Promise<BookmeterAccountStatus>;
+  getBookmeterBooks: () => Promise<BookmeterBook[]>;
+  syncBookmeter: (userId?: string) => Promise<BookmeterSyncResult>;
+  signInBookmeter: () => Promise<BookmeterAccountStatus>;
+  signOutBookmeter: () => Promise<BookmeterAccountStatus>;
+  searchBookmeter: (keyword: string, page?: number) => Promise<BookmeterSearchResult>;
+  getBookmeterRecommendations: () => Promise<BookmeterRecommendationsResult>;
+  setBookmeterBookShelf: (
+    book: BookmeterSearchItem | BookmeterBook,
+    shelf: BookmeterShelf,
+    review?: string
+  ) => Promise<BookmeterPushResult>;
+  removeBookmeterBook: (bookId: string) => Promise<void>;
+
   // Kobo
   detectKoboDevices: () => Promise<KoboDevice[]>;
   getKoboBooks: (mountPath: string) => Promise<KoboBookEntry[]>;
@@ -343,4 +430,5 @@ export interface DesktopAPI {
   onKoboProgressSynced: (
     callback: (payload: { deviceName: string; result: KoboProgressSyncResult }) => void
   ) => () => void;
+  onBookmeterChanged: (callback: () => void) => () => void;
 }

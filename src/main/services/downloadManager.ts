@@ -134,7 +134,10 @@ export class DownloadManager {
         cachedChapters: existing?.cachedChapters || 0,
         builtChapters: existing?.builtChapters || 0,
         chapters: toc.chapters,
-        readingStatus: existing?.readingStatus || 'unread',
+        readingStatus:
+          existing?.readingStatus ||
+          req.initialReadingStatus ||
+          (req.downloadMode === 'metadata_only' ? 'wish' : 'stacked'),
         currentChapter: existing?.currentChapter || 0,
         readingPercent: existing?.readingPercent || 0,
         rating: existing?.rating,

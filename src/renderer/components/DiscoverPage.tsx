@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bookmark,
+  BookMarked,
   BookOpen,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Compass,
   Download,
   ExternalLink,
+  Heart,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
@@ -17,6 +21,11 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import {
+  BookmeterBook,
+  BookmeterRecommendationsResult,
+  BookmeterSearchItem,
+  BookmeterSearchResult,
+  BookmeterShelf,
   DiscoverNovelItem,
   DiscoverNovelType,
   DiscoverOrder,
@@ -35,14 +44,19 @@ import {
 
 interface DiscoverPageProps {
   ownedCodes: Set<string>;
+  bookmeterShelfById: Map<string, BookmeterShelf>;
   onSearch: (query: DiscoverQuery) => Promise<DiscoverSearchResult>;
   onLoadRecommendations: () => Promise<PersonalizedRecommendationResult>;
   onQuickAdd: (item: DiscoverNovelItem, mode: 'metadata_only' | 'all') => Promise<void>;
   onOpenInLibrary: (seriesCode: string) => void;
+  onSearchBookmeter: (keyword: string, page?: number) => Promise<BookmeterSearchResult>;
+  onLoadBookmeterRecommendations: () => Promise<BookmeterRecommendationsResult>;
+  onSetBookmeterShelf: (book: BookmeterSearchItem | BookmeterBook, shelf: BookmeterShelf) => Promise<void>;
   onOpenExternal: (url: string) => void;
 }
 
 type LengthPreset = 'any' | 'short' | 'medium' | 'long' | 'epic';
+type DiscoverTab = 'syosetu' | 'bookmeter';
 
 function lengthRangeFromPreset(preset: LengthPreset): { minLength?: number; maxLength?: number } {
   switch (preset) {
@@ -61,19 +75,24 @@ function lengthRangeFromPreset(preset: LengthPreset): { minLength?: number; maxL
 
 export const DiscoverPage: React.FC<DiscoverPageProps> = ({
   ownedCodes,
+  bookmeterShelfById,
   onSearch,
   onLoadRecommendations,
   onQuickAdd,
   onOpenInLibrary,
+  onSearchBookmeter,
+  onLoadBookmeterRecommendations,
+  onSetBookmeterShelf,
   onOpenExternal,
 }) => {
   const { language, t } = useI18n();
+  const [activeTab, setActiveTab] = useState<DiscoverTab>('syosetu');
 
-  // Personalized recommendations state
+  // Personalized Syosetu recommendations state
   const [recs, setRecs] = useState<PersonalizedRecommendationResult | null>(null);
   const [loadingRecs, setLoadingRecs] = useState(false);
 
-  // Search filters
+  // Syosetu Search filters
   const [site, setSite] = useState<'ncode' | 'novel18'>('ncode');
   const [word, setWord] = useState('');
   const [notword, setNotword] = useState('');
@@ -93,6 +112,16 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
   const [busySeries, setBusySeries] = useState<Set<string>>(new Set());
   const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
 
+  // Bookmeter Discover state
+  const [bmRecs, setBmRecs] = useState<BookmeterRecommendationsResult | null>(null);
+  const [loadingBmRecs, setLoadingBmRecs] = useState(false);
+  const [bmKeyword, setBmKeyword] = useState('');
+  const [bmPage, setBmPage] = useState(1);
+  const [bmResults, setBmResults] = useState<BookmeterSearchResult | null>(null);
+  const [loadingBmSearch, setLoadingBmSearch] = useState(false);
+  const [bmError, setBmError] = useState<string | null>(null);
+  const [busyBmBooks, setBusyBmBooks] = useState<Set<string>>(new Set());
+
   const loadRecs = useCallback(async () => {
     setLoadingRecs(true);
     try {
@@ -104,6 +133,53 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
       setLoadingRecs(false);
     }
   }, [onLoadRecommendations]);
+
+  const loadBmRecs = useCallback(async () => {
+    setLoadingBmRecs(true);
+    setBmError(null);
+    try {
+      const data = await onLoadBookmeterRecommendations();
+      setBmRecs(data);
+    } catch (err) {
+      setBmError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingBmRecs(false);
+    }
+  }, [onLoadBookmeterRecommendations]);
+
+  const executeBmSearch = useCallback(
+    async (kw?: string, targetPage?: number) => {
+      const q = (kw !== undefined ? kw : bmKeyword).trim();
+      if (!q) {
+        setBmResults(null);
+        return;
+      }
+      setLoadingBmSearch(true);
+      setBmError(null);
+      try {
+        const res = await onSearchBookmeter(q, targetPage ?? bmPage);
+        setBmResults(res);
+      } catch (err) {
+        setBmError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingBmSearch(false);
+      }
+    },
+    [bmKeyword, bmPage, onSearchBookmeter]
+  );
+
+  const handleSetBmShelf = async (item: BookmeterSearchItem, shelf: BookmeterShelf) => {
+    setBusyBmBooks((prev) => new Set(prev).add(item.bookId));
+    try {
+      await onSetBookmeterShelf(item, shelf);
+    } finally {
+      setBusyBmBooks((prev) => {
+        const next = new Set(prev);
+        next.delete(item.bookId);
+        return next;
+      });
+    }
+  };
 
   const executeSearch = useCallback(
     async (override?: Partial<DiscoverQuery> & { page?: number }) => {
@@ -160,6 +236,12 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
     loadRecs();
     executeSearch({ page: 1 });
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'bookmeter' && !bmRecs && !loadingBmRecs) {
+      loadBmRecs();
+    }
+  }, [activeTab, bmRecs, loadingBmRecs, loadBmRecs]);
 
   const toggleGenre = (code: number) => {
     const next = selectedGenres.includes(code)
@@ -372,11 +454,85 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
     );
   };
 
+  const renderBookmeterCard = (item: BookmeterSearchItem) => {
+    const activeShelf = bookmeterShelfById.get(item.bookId) || item.currentShelf;
+    const isBusy = busyBmBooks.has(item.bookId);
+
+    const shelfButtons: Array<{
+      id: BookmeterShelf;
+      label: string;
+      icon: React.ReactNode;
+    }> = [
+      { id: 'reading', label: t('discover.bmShelfReading'), icon: <BookOpen size={11} /> },
+      { id: 'read', label: t('discover.bmShelfRead'), icon: <CheckCircle2 size={11} /> },
+      { id: 'stacked', label: t('discover.bmShelfStacked'), icon: <Layers size={11} /> },
+      { id: 'wish', label: t('discover.bmShelfWish'), icon: <Heart size={11} /> },
+    ];
+
+    return (
+      <article key={item.bookId} className="discover-card">
+        <div className="row-gap" style={{ alignItems: 'flex-start', gap: 12 }}>
+          <div className="bm-discover-thumb">
+            {item.coverUrl ? (
+              <img src={item.coverUrl} alt={item.title} />
+            ) : (
+              <div className="bm-discover-thumb-fallback">{item.title.slice(0, 2)}</div>
+            )}
+          </div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="row-between" style={{ alignItems: 'flex-start', gap: 6 }}>
+              <h3 className="discover-card-title">{item.title}</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 24, height: 24, flexShrink: 0 }}
+                title={t('bm.openBook')}
+                onClick={() => onOpenExternal(item.url)}
+              >
+                <ExternalLink size={12} />
+              </button>
+            </div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+              {item.author}
+            </div>
+            <div className="discover-stats" style={{ marginTop: 6 }}>
+              {item.pageCount && <span>{t('bm.pages', { count: item.pageCount })}</span>}
+              {item.registrationsCount !== undefined && item.registrationsCount > 0 && (
+                <span>
+                  {t('bm.registrations', { count: formatCompactNumber(item.registrationsCount) })}
+                </span>
+              )}
+              {item.reviewsCount !== undefined && item.reviewsCount > 0 && (
+                <span>{t('bm.reviewsCount', { count: formatCompactNumber(item.reviewsCount) })}</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="discover-card-footer" style={{ flexWrap: 'wrap', gap: 5 }}>
+          {shelfButtons.map((sb) => (
+            <button
+              key={sb.id}
+              type="button"
+              className={`btn btn-xs ${activeShelf === sb.id ? 'btn-primary' : ''}`}
+              style={{ flex: '1 1 auto' }}
+              disabled={isBusy}
+              onClick={() => handleSetBmShelf(item, sb.id)}
+            >
+              {sb.icon}
+              {sb.label}
+            </button>
+          ))}
+        </div>
+      </article>
+    );
+  };
+
   const totalPages = results ? Math.min(83, Math.max(1, Math.ceil(results.totalCount / results.limit))) : 1;
 
   return (
     <main className="discover-pane" id="discover-page">
-      <div className="library-header" style={{ marginBottom: 0 }}>
+      <div className="library-header" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
         <div>
           <h1 className="library-heading" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Compass size={22} color="var(--accent-indigo)" />
@@ -384,10 +540,179 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
           </h1>
           <div className="library-subtitle">{t('discover.subtitle')}</div>
         </div>
+
+        <div className="segmented" role="tablist" aria-label={t('discover.title')}>
+          <button
+            type="button"
+            id="discover-tab-syosetu"
+            role="tab"
+            aria-selected={activeTab === 'syosetu'}
+            className={activeTab === 'syosetu' ? 'active' : ''}
+            onClick={() => setActiveTab('syosetu')}
+          >
+            <BookOpen size={13} style={{ marginRight: 5, verticalAlign: '-2px' }} />
+            {t('discover.tabSyosetu')}
+          </button>
+          <button
+            type="button"
+            id="discover-tab-bookmeter"
+            role="tab"
+            aria-selected={activeTab === 'bookmeter'}
+            className={activeTab === 'bookmeter' ? 'active' : ''}
+            onClick={() => setActiveTab('bookmeter')}
+          >
+            <BookMarked size={13} style={{ marginRight: 5, verticalAlign: '-2px' }} />
+            {t('discover.tabBookmeter')}
+          </button>
+        </div>
       </div>
 
-      {/* Personalized For You Recommendations */}
-      <section className="discover-filter-card">
+      {activeTab === 'bookmeter' ? (
+        <>
+          {/* Bookmeter Recommendations */}
+          <section className="discover-filter-card">
+            <div className="row-between">
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+                  <Sparkles size={16} color="var(--accent-matcha)" />
+                  {t('discover.bmForYouTitle')}
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                  {bmRecs && bmRecs.basedOnAuthors.length > 0
+                    ? t('discover.bmForYouBasedOn', { authors: bmRecs.basedOnAuthors.join(' / ') })
+                    : t('discover.bmForYouFallback')}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-xs"
+                disabled={loadingBmRecs}
+                onClick={loadBmRecs}
+              >
+                <RefreshCw size={12} className={loadingBmRecs ? 'spin' : ''} />
+                {t('discover.refreshRecs')}
+              </button>
+            </div>
+
+            {loadingBmRecs && !bmRecs ? (
+              <div className="row-gap muted" style={{ padding: '12px 0' }}>
+                <Loader2 size={15} className="spin" />
+                <span>{t('discover.bmLoading')}</span>
+              </div>
+            ) : bmRecs && bmRecs.items.length > 0 ? (
+              <div className="rec-strip">{bmRecs.items.slice(0, 6).map(renderBookmeterCard)}</div>
+            ) : null}
+          </section>
+
+          {/* Bookmeter Search */}
+          <section className="discover-filter-card">
+            <div style={{ fontWeight: 700, fontSize: 15 }}>{t('discover.bmSearchSection')}</div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setBmPage(1);
+                executeBmSearch(bmKeyword, 1);
+              }}
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}
+            >
+              <div style={{ position: 'relative', flex: '2 1 260px' }}>
+                <Search
+                  size={14}
+                  style={{
+                    position: 'absolute',
+                    left: 11,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    color: 'var(--ink-muted)',
+                    pointerEvents: 'none',
+                  }}
+                />
+                <input
+                  id="discover-bm-keyword-input"
+                  type="text"
+                  className="input"
+                  style={{ paddingLeft: 32, height: 34 }}
+                  placeholder={t('discover.bmKeywordPlaceholder')}
+                  value={bmKeyword}
+                  onChange={(e) => setBmKeyword(e.target.value)}
+                />
+              </div>
+              <button
+                type="submit"
+                id="btn-discover-bm-search"
+                className="btn btn-primary"
+                disabled={loadingBmSearch || !bmKeyword.trim()}
+              >
+                {loadingBmSearch ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
+                {t('discover.searchBtn')}
+              </button>
+            </form>
+          </section>
+
+          {bmError && (
+            <div
+              className="section-card"
+              style={{ borderColor: 'var(--accent-vermilion)', color: 'var(--accent-vermilion)' }}
+            >
+              <strong>{t('discover.bmError')}</strong>
+              <div style={{ fontSize: 13 }}>{bmError}</div>
+            </div>
+          )}
+
+          {loadingBmSearch ? (
+            <div className="empty-state" style={{ padding: '48px 20px' }}>
+              <Loader2 size={26} className="spin" color="var(--accent-matcha)" />
+              <p style={{ marginTop: 12 }}>{t('discover.bmLoading')}</p>
+            </div>
+          ) : bmResults ? (
+            bmResults.items.length === 0 ? (
+              <div className="empty-state" style={{ padding: '48px 20px' }}>
+                <p>{t('discover.bmNoResults')}</p>
+              </div>
+            ) : (
+              <>
+                <div className="row-between">
+                  <div className="muted" style={{ fontSize: 13 }}>
+                    {bmResults.query} — {t('discover.pageOf', { page: bmPage })}
+                  </div>
+                  <div className="row-gap">
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      disabled={bmPage <= 1 || loadingBmSearch}
+                      onClick={() => {
+                        const prev = Math.max(1, bmPage - 1);
+                        setBmPage(prev);
+                        executeBmSearch(bmKeyword, prev);
+                      }}
+                    >
+                      <ChevronLeft size={13} />
+                      {t('discover.prevPage')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      disabled={bmResults.items.length < 10 || loadingBmSearch}
+                      onClick={() => {
+                        const next = bmPage + 1;
+                        setBmPage(next);
+                        executeBmSearch(bmKeyword, next);
+                      }}
+                    >
+                      {t('discover.nextPage')}
+                      <ChevronRight size={13} />
+                    </button>
+                  </div>
+                </div>
+                <div className="discover-grid">{bmResults.items.map(renderBookmeterCard)}</div>
+              </>
+            )
+          ) : null}
+        </>
+      ) : (
+        <>
+          {/* Personalized For You Recommendations */}
+          <section className="discover-filter-card">
         <div className="row-between">
           <div>
             <div style={{ fontWeight: 700, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
@@ -733,6 +1058,8 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
       ) : results ? (
         <div className="discover-grid">{results.items.map((item) => renderCard(item, false))}</div>
       ) : null}
+        </>
+      )}
     </main>
   );
 };

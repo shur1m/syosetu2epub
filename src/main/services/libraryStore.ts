@@ -41,6 +41,8 @@ export function createDefaultSettings(libraryDir?: string): AppSettings {
     koboPreferKepub: true,
     koboCustomMountPath: '',
     autoSyncKoboProgressOnConnect: true,
+    bookmeterUserId: '',
+    bookmeterAutoSync: true,
   };
 }
 
@@ -241,14 +243,20 @@ export class LibraryStore {
       }
       if (patch.readingStatus === undefined) {
         if (merged.currentChapter === 0) {
-          merged.readingStatus = 'unread';
+          if (merged.readingStatus === 'reading') {
+            merged.readingStatus = merged.cachedChapters > 0 ? 'stacked' : 'wish';
+          }
         } else if (
           merged.totalRemoteChapters > 0 &&
           merged.currentChapter >= merged.totalRemoteChapters &&
           merged.publicationStatus !== 'ongoing'
         ) {
           merged.readingStatus = 'completed';
-        } else if (merged.readingStatus === 'unread') {
+        } else if (
+          merged.readingStatus === 'unread' ||
+          merged.readingStatus === 'stacked' ||
+          merged.readingStatus === 'wish'
+        ) {
           merged.readingStatus = 'reading';
         }
       }
@@ -261,7 +269,12 @@ export class LibraryStore {
       merged.readingPercent = 100;
       merged.currentChapter = Math.max(merged.cachedChapters, merged.totalRemoteChapters);
       merged.lastReadAt = new Date().toISOString();
-    } else if (patch.readingStatus === 'unread' && patch.currentChapter === undefined) {
+    } else if (
+      (patch.readingStatus === 'unread' ||
+        patch.readingStatus === 'stacked' ||
+        patch.readingStatus === 'wish') &&
+      patch.currentChapter === undefined
+    ) {
       merged.currentChapter = 0;
       merged.readingPercent = 0;
     }

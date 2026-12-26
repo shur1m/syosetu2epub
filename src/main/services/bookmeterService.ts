@@ -1,0 +1,733 @@
+import * as cheerio from 'cheerio';
+import fs from 'fs';
+import path from 'path';
+import {
+  BookmeterAccountStatus,
+  BookmeterBook,
+  BookmeterPushResult,
+  BookmeterRecommendationsResult,
+  BookmeterSearchItem,
+  BookmeterSearchResult,
+  BookmeterShelf,
+  BookmeterSyncResult,
+} from '../../shared/types';
+import { LibraryStore } from './libraryStore';
+import { ensureAppDirs } from './paths';
+import { FetchImpl, sleep } from './syosetuClient';
+
+const BOOKMETER_BASE = 'https://bookmeter.com';
+const BOOKMETER_SHELVES: BookmeterShelf[] = ['reading', 'read', 'stacked', 'wish'];
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+
+interface BookmeterStoreFile {
+  version: number;
+  userId: string;
+  userName?: string;
+  avatarUrl?: string;
+  isSignedIn: boolean;
+  lastSyncedAt?: string;
+  books: Record<string, BookmeterBook>;
+}
+
+export function parseBookmeterUserId(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    throw new Error('Please enter a Bookmeter User ID or profile URL (e.g. 1234567).');
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return trimmed;
+  }
+  const match = /bookmeter\.com\/users\/(\d+)/i.exec(trimmed);
+  if (match) {
+    return match[1];
+  }
+  throw new Error(
+    `Invalid Bookmeter User ID or URL: "${trimmed}". Example: https://bookmeter.com/users/1234567`
+  );
+}
+
+function normalizeCoverUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('noimage') || trimmed.includes('spacer')) return undefined;
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  if (trimmed.startsWith('/')) return `${BOOKMETER_BASE}${trimmed}`;
+  return trimmed;
+}
+
+export function parseBookmeterShelfJson(
+  payload: unknown,
+  shelf: BookmeterShelf,
+  syncedAt: string
+): BookmeterBook[] {
+  const rawList: any[] = Array.isArray(payload)
+    ? payload
+    : Array.isArray((payload as any)?.resources)
+    ? (payload as any).resources
+    : [];
+
+  const results: BookmeterBook[] = [];
+  for (const item of rawList) {
+    const bookObj = item?.book || item;
+    const rawId = bookObj?.id ?? item?.book_id ?? item?.id;
+    if (!rawId) continue;
+    const bookId = String(rawId);
+    const title = String(bookObj?.title || item?.title || '').trim();
+    if (!title) continue;
+
+    let author = '';
+    if (typeof bookObj?.author === 'string') {
+      author = bookObj.author;
+    } else if (bookObj?.author?.name) {
+      author = String(bookObj.author.name);
+    } else if (Array.isArray(bookObj?.authors) && bookObj.authors.length > 0) {
+      author = bookObj.authors.map((a: any) => a?.name || a).filter(Boolean).join(', ');
+    }
+
+    const coverUrl = normalizeCoverUrl(
+      bookObj?.image_url || bookObj?.image || bookObj?.cover_url || item?.image_url
+    );
+    const pageCount = Number(bookObj?.page ?? bookObj?.pages ?? item?.page ?? 0) || undefined;
+    const readDate = item?.created_at || item?.read_at || undefined;
+    const review = typeof item?.contents === 'string'
+      ? item.contents.trim() || undefined
+      : typeof item?.content === 'string'
+      ? item.content.trim() || undefined
+      : undefined;
+
+    results.push({
+      bookId,
+      title,
+      author: author.trim() || '不明',
+      coverUrl,
+      pageCount,
+      url: `${BOOKMETER_BASE}/books/${bookId}`,
+      shelf,
+      readDate: readDate ? String(readDate) : undefined,
+      review,
+      registrationsCount: Number(bookObj?.registration_count || 0) || undefined,
+      reviewsCount: Number(bookObj?.reviews_count || 0) || undefined,
+      syncedAt,
+      pushedToRemote: true,
+    });
+  }
+  return results;
+}
+
+export function parseBookmeterBooksHtml(html: string): BookmeterSearchItem[] {
+  const $ = cheerio.load(html);
+  const items: BookmeterSearchItem[] = [];
+  const seen = new Set<string>();
+
+  const candidates = $(
+    '.book-list .group__book, li.group__book, .book__detail-wrapper, .bm-book-card, .ranking-list__item, .book'
+  );
+
+  const extractFromEl = (el: cheerio.Cheerio<any>) => {
+    const link = el.find('a[href*="/books/"]').first();
+    const href = link.attr('href') || '';
+    const idMatch = /\/books\/(\d+)/.exec(href);
+    if (!idMatch) return;
+    const bookId = idMatch[1];
+    if (seen.has(bookId)) return;
+
+    const title =
+      el.find('.detail__title a, .detail__title, .book__title, h3, h2').first().text().trim() ||
+      link.attr('title')?.trim() ||
+      link.text().trim();
+    if (!title) return;
+
+    const author =
+      el
+        .find('.detail__authors a, .detail__authors, .book__author, .author')
+        .first()
+        .text()
+        .trim() || '';
+
+    const img = el.find('img').first();
+    const coverUrl = normalizeCoverUrl(img.attr('src') || img.attr('data-src'));
+
+    const pageText = el.find('.detail__page, .book__page').first().text();
+    const pageMatch = /(\d+)/.exec(pageText);
+    const pageCount = pageMatch ? Number(pageMatch[1]) : undefined;
+
+    const regText = el.find('.detail__registration-count, .book__registration').first().text();
+    const regMatch = /(\d[\d,]*)/.exec(regText);
+    const registrationsCount = regMatch ? Number(regMatch[1].replace(/,/g, '')) : undefined;
+
+    const revText = el.find('.detail__review-count, .book__review').first().text();
+    const revMatch = /(\d[\d,]*)/.exec(revText);
+    const reviewsCount = revMatch ? Number(revMatch[1].replace(/,/g, '')) : undefined;
+
+    seen.add(bookId);
+    items.push({
+      bookId,
+      title,
+      author: author || '不明',
+      coverUrl,
+      pageCount,
+      url: `${BOOKMETER_BASE}/books/${bookId}`,
+      registrationsCount,
+      reviewsCount,
+    });
+  };
+
+  candidates.each((_, node) => extractFromEl($(node)));
+
+  // Broad fallback if Bookmeter updated wrapper classes
+  if (items.length === 0) {
+    $('a[href*="/books/"]').each((_, anchor) => {
+      const a = $(anchor);
+      const href = a.attr('href') || '';
+      const idMatch = /^\/books\/(\d+)$/.exec(href) || /bookmeter\.com\/books\/(\d+)$/.exec(href);
+      if (!idMatch) return;
+      const bookId = idMatch[1];
+      if (seen.has(bookId)) return;
+      const title = a.text().trim() || a.find('img').attr('alt')?.trim() || '';
+      if (!title || title.length < 2) return;
+      const parent = a.parent().parent();
+      const coverUrl = normalizeCoverUrl(
+        a.find('img').attr('src') || parent.find('img').first().attr('src')
+      );
+      seen.add(bookId);
+      items.push({
+        bookId,
+        title,
+        author: parent.find('.detail__authors, a[href*="/search?keyword="]').first().text().trim() || '不明',
+        coverUrl,
+        url: `${BOOKMETER_BASE}/books/${bookId}`,
+      });
+    });
+  }
+
+  return items;
+}
+
+export class BookmeterService {
+  private store: LibraryStore;
+  private fetchImpl: FetchImpl;
+  private cookieProvider?: () => Promise<string>;
+  private state: BookmeterStoreFile;
+  private searchCache = new Map<string, { expiresAt: number; items: BookmeterSearchItem[] }>();
+
+  constructor(
+    store: LibraryStore,
+    options?: {
+      fetchImpl?: FetchImpl;
+      cookieProvider?: () => Promise<string>;
+    }
+  ) {
+    this.store = store;
+    this.fetchImpl = options?.fetchImpl || ((url, init) => fetch(url, init));
+    this.cookieProvider = options?.cookieProvider;
+    this.state = this.loadFromDisk();
+  }
+
+  private getDbPath(): string {
+    const paths = this.store.getLibraryPaths();
+    ensureAppDirs(paths);
+    return path.join(paths.dataDir, 'bookmeter.json');
+  }
+
+  private loadFromDisk(): BookmeterStoreFile {
+    const settings = this.store.getSettings();
+    const fallback: BookmeterStoreFile = {
+      version: 1,
+      userId: settings.bookmeterUserId || '',
+      isSignedIn: false,
+      books: {},
+    };
+    const dbPath = this.getDbPath();
+    if (!fs.existsSync(dbPath)) return fallback;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(dbPath, 'utf-8')) as Partial<BookmeterStoreFile>;
+      return {
+        version: 1,
+        userId: parsed.userId || settings.bookmeterUserId || '',
+        userName: parsed.userName,
+        avatarUrl: parsed.avatarUrl,
+        isSignedIn: Boolean(parsed.isSignedIn),
+        lastSyncedAt: parsed.lastSyncedAt,
+        books: parsed.books && typeof parsed.books === 'object' ? parsed.books : {},
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  private persist(): void {
+    const dbPath = this.getDbPath();
+    const tmp = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf-8');
+    fs.renameSync(tmp, dbPath);
+  }
+
+  private async getCookieHeader(explicitCookie?: string): Promise<string> {
+    if (explicitCookie !== undefined) return explicitCookie;
+    if (this.cookieProvider) {
+      try {
+        return await this.cookieProvider();
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  }
+
+  private buildHeaders(cookieHeader: string, accept = 'text/html,application/xhtml+xml,*/*'): Record<string, string> {
+    const headers: Record<string, string> = {
+      'User-Agent': DEFAULT_USER_AGENT,
+      Accept: accept,
+      'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+    };
+    if (cookieHeader) {
+      headers.Cookie = cookieHeader;
+    }
+    return headers;
+  }
+
+  public getCounts(): Record<BookmeterShelf, number> {
+    const counts: Record<BookmeterShelf, number> = { read: 0, reading: 0, stacked: 0, wish: 0 };
+    for (const book of Object.values(this.state.books)) {
+      if (counts[book.shelf] !== undefined) {
+        counts[book.shelf] += 1;
+      }
+    }
+    return counts;
+  }
+
+  public getStatus(): BookmeterAccountStatus {
+    const settings = this.store.getSettings();
+    return {
+      userId: this.state.userId || settings.bookmeterUserId || '',
+      userName: this.state.userName,
+      avatarUrl: this.state.avatarUrl,
+      isSignedIn: this.state.isSignedIn,
+      autoSync: Boolean(settings.bookmeterAutoSync),
+      lastSyncedAt: this.state.lastSyncedAt,
+      counts: this.getCounts(),
+    };
+  }
+
+  public listBooks(): BookmeterBook[] {
+    return Object.values(this.state.books).sort((a, b) => {
+      const aDate = a.readDate || a.syncedAt;
+      const bDate = b.readDate || b.syncedAt;
+      return bDate.localeCompare(aDate);
+    });
+  }
+
+  public setSessionAccount(info: {
+    userId?: string;
+    userName?: string;
+    avatarUrl?: string;
+    isSignedIn: boolean;
+  }): BookmeterAccountStatus {
+    if (info.userId) {
+      this.state.userId = info.userId;
+      this.store.updateSettings({ bookmeterUserId: info.userId });
+    }
+    if (info.userName !== undefined) this.state.userName = info.userName;
+    if (info.avatarUrl !== undefined) this.state.avatarUrl = info.avatarUrl;
+    this.state.isSignedIn = info.isSignedIn;
+    this.persist();
+    return this.getStatus();
+  }
+
+  public async detectSignedInProfile(cookieHeader?: string): Promise<{
+    userId?: string;
+    userName?: string;
+    avatarUrl?: string;
+  } | null> {
+    const cookie = await this.getCookieHeader(cookieHeader);
+    if (!cookie) return null;
+
+    const res = await this.fetchImpl(`${BOOKMETER_BASE}/home`, {
+      headers: this.buildHeaders(cookie),
+      redirect: 'follow',
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const $ = cheerio.load(html);
+
+    // Find logged-in user link /users/<id>
+    const userHref =
+      $('a[href^="/users/"]').first().attr('href') ||
+      $('meta[property="og:url"]').attr('content') ||
+      '';
+    const match = /\/users\/(\d+)/.exec(userHref) || /"user_id"\s*:\s*(\d+)/.exec(html);
+    if (!match) return null;
+
+    const userId = match[1];
+    const userName =
+      $('.userdata-side__name, .user-header__name, .bm-user-name').first().text().trim() ||
+      undefined;
+    const avatarUrl = normalizeCoverUrl(
+      $('.userdata-side__icon img, .user-header__icon img').first().attr('src')
+    );
+
+    return { userId, userName, avatarUrl };
+  }
+
+  public async syncShelves(
+    userIdInput?: string,
+    explicitCookie?: string
+  ): Promise<BookmeterSyncResult> {
+    const settings = this.store.getSettings();
+    const rawUser = userIdInput || this.state.userId || settings.bookmeterUserId;
+    if (!rawUser) {
+      throw new Error('Enter your Bookmeter User ID or sign in to Bookmeter first.');
+    }
+
+    const userId = parseBookmeterUserId(rawUser);
+    const cookie = await this.getCookieHeader(explicitCookie);
+    const syncedAt = new Date().toISOString();
+
+    // Fetch public profile header for display name/avatar
+    try {
+      const profileRes = await this.fetchImpl(`${BOOKMETER_BASE}/users/${userId}`, {
+        headers: this.buildHeaders(cookie),
+        redirect: 'follow',
+      });
+      if (profileRes.ok) {
+        const html = await profileRes.text();
+        const $ = cheerio.load(html);
+        const name =
+          $('.userdata-side__name, .user-header__name, h1').first().text().trim() ||
+          $('title').text().replace(/の読書メーター.*$/, '').trim();
+        if (name) this.state.userName = name;
+        const avatar = normalizeCoverUrl(
+          $('.userdata-side__icon img, .user-header__icon img').first().attr('src')
+        );
+        if (avatar) this.state.avatarUrl = avatar;
+      }
+    } catch {
+      // Non-fatal; continue syncing shelves
+    }
+
+    const fetchedBooks: Record<string, BookmeterBook> = {};
+
+    for (const shelf of BOOKMETER_SHELVES) {
+      const shelfBooks = await this.fetchSingleShelf(userId, shelf, cookie, syncedAt);
+      for (const b of shelfBooks) {
+        // Keep the latest shelf assignment if book appears in multiple lists
+        fetchedBooks[b.bookId] = b;
+      }
+      await sleep(180);
+    }
+
+    this.state.userId = userId;
+    this.state.lastSyncedAt = syncedAt;
+    this.state.books = fetchedBooks;
+    if (settings.bookmeterUserId !== userId) {
+      this.store.updateSettings({ bookmeterUserId: userId });
+    }
+    this.persist();
+
+    const status = this.getStatus();
+    return {
+      status,
+      totalSynced: Object.keys(fetchedBooks).length,
+      counts: status.counts,
+    };
+  }
+
+  private async fetchSingleShelf(
+    userId: string,
+    shelf: BookmeterShelf,
+    cookie: string,
+    syncedAt: string
+  ): Promise<BookmeterBook[]> {
+    const collected: BookmeterBook[] = [];
+    const seen = new Set<string>();
+
+    // 1. Try Bookmeter's paginated JSON shelf endpoint first
+    let jsonWorked = false;
+    const limit = 100;
+    for (let offset = 0; offset < 500; offset += limit) {
+      const url = `${BOOKMETER_BASE}/users/${userId}/books/${shelf}.json?offset=${offset}&limit=${limit}`;
+      try {
+        const res = await this.fetchImpl(url, {
+          headers: this.buildHeaders(cookie, 'application/json, text/plain, */*'),
+          redirect: 'follow',
+        });
+        if (!res.ok) break;
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('json')) break;
+
+        const data = await res.json();
+        jsonWorked = true;
+        const parsed = parseBookmeterShelfJson(data, shelf, syncedAt);
+        for (const book of parsed) {
+          if (!seen.has(book.bookId)) {
+            seen.add(book.bookId);
+            collected.push(book);
+          }
+        }
+        if (parsed.length < limit) break;
+      } catch {
+        break;
+      }
+    }
+
+    if (jsonWorked) {
+      return collected;
+    }
+
+    // 2. Fallback to HTML shelf pagination
+    for (let page = 1; page <= 5; page++) {
+      const url = `${BOOKMETER_BASE}/users/${userId}/books/${shelf}?page=${page}`;
+      try {
+        const res = await this.fetchImpl(url, {
+          headers: this.buildHeaders(cookie),
+          redirect: 'follow',
+        });
+        if (!res.ok) break;
+        const html = await res.text();
+        const parsed = parseBookmeterBooksHtml(html);
+        if (parsed.length === 0) break;
+
+        let newCount = 0;
+        for (const item of parsed) {
+          if (!seen.has(item.bookId)) {
+            seen.add(item.bookId);
+            newCount += 1;
+            collected.push({
+              ...item,
+              shelf,
+              syncedAt,
+              pushedToRemote: true,
+            });
+          }
+        }
+        if (newCount === 0 || parsed.length < 15) break;
+      } catch {
+        break;
+      }
+    }
+
+    return collected;
+  }
+
+  public async searchBooks(
+    keyword: string,
+    page = 1,
+    explicitCookie?: string
+  ): Promise<BookmeterSearchResult> {
+    const cleaned = keyword.trim();
+    if (!cleaned) {
+      return { query: '', page, items: [] };
+    }
+
+    const cacheKey = `${cleaned}::${page}`;
+    const cached = this.searchCache.get(cacheKey);
+    const now = Date.now();
+    if (cached && cached.expiresAt > now) {
+      return {
+        query: cleaned,
+        page,
+        items: cached.items.map((item) => ({
+          ...item,
+          currentShelf: this.state.books[item.bookId]?.shelf,
+        })),
+      };
+    }
+
+    const cookie = await this.getCookieHeader(explicitCookie);
+    const url = `${BOOKMETER_BASE}/search?keyword=${encodeURIComponent(cleaned)}&page=${Math.max(1, page)}`;
+    const res = await this.fetchImpl(url, {
+      headers: this.buildHeaders(cookie),
+      redirect: 'follow',
+    });
+
+    if (!res.ok) {
+      throw new Error(`Bookmeter search returned HTTP ${res.status}`);
+    }
+
+    const html = await res.text();
+    const parsed = parseBookmeterBooksHtml(html);
+
+    if (this.searchCache.size > 40) {
+      const oldest = this.searchCache.keys().next().value;
+      if (oldest) this.searchCache.delete(oldest);
+    }
+    this.searchCache.set(cacheKey, { expiresAt: now + SEARCH_CACHE_TTL_MS, items: parsed });
+
+    return {
+      query: cleaned,
+      page,
+      items: parsed.map((item) => ({
+        ...item,
+        currentShelf: this.state.books[item.bookId]?.shelf,
+      })),
+    };
+  }
+
+  public async getRecommendations(explicitCookie?: string): Promise<BookmeterRecommendationsResult> {
+    const cookie = await this.getCookieHeader(explicitCookie);
+    const ownedIds = new Set(Object.keys(this.state.books));
+
+    // Score authors from user's Read and Reading Bookmeter shelves
+    const authorWeights = new Map<string, number>();
+    for (const book of Object.values(this.state.books)) {
+      if (!book.author || book.author === '不明') continue;
+      const weight = book.shelf === 'read' ? 2 : book.shelf === 'reading' ? 1.5 : 0.5;
+      authorWeights.set(book.author, (authorWeights.get(book.author) || 0) + weight);
+    }
+    const basedOnAuthors = Array.from(authorWeights.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([author]) => author);
+
+    const recs: BookmeterSearchItem[] = [];
+    const seen = new Set<string>(ownedIds);
+
+    // 1. Fetch other books by user's favorite Bookmeter authors
+    for (const author of basedOnAuthors.slice(0, 2)) {
+      try {
+        const res = await this.searchBooks(author, 1, cookie);
+        for (const item of res.items) {
+          if (!seen.has(item.bookId)) {
+            seen.add(item.bookId);
+            recs.push(item);
+          }
+          if (recs.length >= 8) break;
+        }
+      } catch {
+        // continue to rankings
+      }
+    }
+
+    // 2. Fetch Bookmeter monthly rankings for discovery & fallback
+    if (recs.length < 10) {
+      try {
+        const rankRes = await this.fetchImpl(`${BOOKMETER_BASE}/rankings/monthly`, {
+          headers: this.buildHeaders(cookie),
+          redirect: 'follow',
+        });
+        if (rankRes.ok) {
+          const html = await rankRes.text();
+          const ranked = parseBookmeterBooksHtml(html);
+          for (const item of ranked) {
+            if (!seen.has(item.bookId)) {
+              seen.add(item.bookId);
+              recs.push(item);
+            }
+            if (recs.length >= 12) break;
+          }
+        }
+      } catch {
+        // ignore network error if we already have author recs
+      }
+    }
+
+    return {
+      basedOnAuthors,
+      items: recs.slice(0, 12).map((item) => ({
+        ...item,
+        currentShelf: this.state.books[item.bookId]?.shelf,
+      })),
+    };
+  }
+
+  public async setBookShelf(
+    book: BookmeterSearchItem | BookmeterBook,
+    shelf: BookmeterShelf,
+    review?: string,
+    explicitCookie?: string
+  ): Promise<BookmeterPushResult> {
+    const now = new Date().toISOString();
+    const existing = this.state.books[book.bookId];
+    const cookie = await this.getCookieHeader(explicitCookie);
+
+    let syncedToRemote = false;
+    let message = 'Saved to local Bookmeter shelf.';
+
+    // Attempt two-way push to bookmeter.com if signed in with session cookies
+    if (cookie && (this.state.isSignedIn || explicitCookie)) {
+      try {
+        const pageRes = await this.fetchImpl(`${BOOKMETER_BASE}/books/${book.bookId}`, {
+          headers: this.buildHeaders(cookie),
+          redirect: 'follow',
+        });
+        if (pageRes.ok) {
+          const html = await pageRes.text();
+          const $ = cheerio.load(html);
+          const csrfToken =
+            $('meta[name="csrf-token"]').attr('content') ||
+            $('input[name="authenticity_token"]').first().attr('value') ||
+            '';
+
+          if (csrfToken) {
+            const body = new URLSearchParams();
+            body.set('authenticity_token', csrfToken);
+            if (shelf === 'read' && review !== undefined) {
+              body.set('read_book[content]', review);
+            }
+
+            const pushRes = await this.fetchImpl(`${BOOKMETER_BASE}/books/${book.bookId}/${shelf}`, {
+              method: 'POST',
+              headers: {
+                ...this.buildHeaders(cookie, 'application/json, text/html, */*'),
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'X-CSRF-Token': csrfToken,
+                'X-Requested-With': 'XMLHttpRequest',
+                Referer: `${BOOKMETER_BASE}/books/${book.bookId}`,
+              },
+              body: body.toString(),
+              redirect: 'manual',
+            });
+
+            if (pushRes.ok || (pushRes.status >= 300 && pushRes.status < 400)) {
+              syncedToRemote = true;
+              message = 'Synced to your Bookmeter account.';
+            } else {
+              message = `Saved locally (Bookmeter returned HTTP ${pushRes.status}; you may need to re-sign in).`;
+            }
+          } else {
+            message = 'Saved locally (Bookmeter session expired — sign in again to push updates).';
+          }
+        }
+      } catch (err) {
+        message = `Saved locally (could not reach Bookmeter: ${err instanceof Error ? err.message : String(err)}).`;
+      }
+    } else {
+      message = 'Saved locally. Sign in to Bookmeter to push changes to bookmeter.com.';
+    }
+
+    const updatedBook: BookmeterBook = {
+      bookId: book.bookId,
+      title: book.title,
+      author: book.author,
+      coverUrl: book.coverUrl || existing?.coverUrl,
+      pageCount: book.pageCount || existing?.pageCount,
+      url: book.url || `${BOOKMETER_BASE}/books/${book.bookId}`,
+      shelf,
+      readDate: shelf === 'read' ? existing?.readDate || now : existing?.readDate,
+      review: review !== undefined ? review : existing?.review,
+      registrationsCount: book.registrationsCount ?? existing?.registrationsCount,
+      reviewsCount: book.reviewsCount ?? existing?.reviewsCount,
+      syncedAt: now,
+      pushedToRemote: syncedToRemote,
+    };
+
+    this.state.books[book.bookId] = updatedBook;
+    this.persist();
+
+    return {
+      book: updatedBook,
+      syncedToRemote,
+      message,
+    };
+  }
+
+  public removeBook(bookId: string): void {
+    if (this.state.books[bookId]) {
+      delete this.state.books[bookId];
+      this.persist();
+    }
+  }
+}
