@@ -543,7 +543,7 @@ export class DownloadManager {
   }
 
   public async checkAllUpdates(): Promise<UpdateCheckResult[]> {
-    const novels = this.store.listNovels();
+    const novels = this.store.listNovels().filter((n) => n.readingStatus !== 'completed');
     const results: UpdateCheckResult[] = [];
     if (novels.length === 0) return results;
 
