@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookMarked, Tablet } from 'lucide-react';
 import { BookmeterBook, NovelRecord } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
@@ -13,12 +13,16 @@ interface BookListProps {
   selectedCode: string | null;
   selectedBookmeterId: string | null;
   checkedCodes: Set<string>;
+  scrollContainerRef?: React.RefObject<HTMLElement>;
   onSelect: (seriesCode: string) => void;
   onSelectBookmeter: (bookId: string) => void;
   onToggleCheck: (seriesCode: string) => void;
 }
 
 const EAGER_ROW_COUNT = 18;
+const VIRTUALIZE_THRESHOLD = 45;
+const DEFAULT_ROW_HEIGHT = 69;
+const OVERSCAN_ROWS = 8;
 
 const STATUS_META: Record<NovelRecord['readingStatus'], { key: TranslationKey; cls: string }> = {
   reading: { key: 'status.reading', cls: 'badge-soft-indigo' },
@@ -253,14 +257,165 @@ export const BookList: React.FC<BookListProps> = React.memo(function BookList({
   selectedCode,
   selectedBookmeterId,
   checkedCodes,
+  scrollContainerRef,
   onSelect,
   onSelectBookmeter,
   onToggleCheck,
 }) {
   const { t } = useI18n();
+  const totalItems = novels.length + bookmeterBooks.length;
+  const shouldVirtualize = totalItems > VIRTUALIZE_THRESHOLD;
+
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(760);
+  const [tbodyOffsetTop, setTbodyOffsetTop] = useState(120);
+  const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
+
+  const hasBatchBar = checkedCodes.size > 0;
+
+  useEffect(() => {
+    if (!shouldVirtualize) return;
+    const wrapEl = wrapRef.current;
+    const scrollEl =
+      scrollContainerRef?.current || (wrapEl?.closest('.library-pane') as HTMLElement | null);
+    if (!wrapEl || !scrollEl) return;
+
+    const measure = () => {
+      const nextViewportHeight = scrollEl.clientHeight;
+      if (nextViewportHeight <= 0 || wrapEl.clientWidth <= 0) return;
+      const targetEl = tbodyRef.current || wrapEl;
+      const targetRect = targetEl.getBoundingClientRect();
+      const scrollRect = scrollEl.getBoundingClientRect();
+      setViewportHeight(nextViewportHeight);
+      setTbodyOffsetTop(Math.max(0, targetRect.top - scrollRect.top + scrollEl.scrollTop));
+      setScrollTop(scrollEl.scrollTop);
+    };
+
+    measure();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(scrollEl);
+    }
+
+    let rafId = 0;
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        setScrollTop(scrollEl.scrollTop);
+      });
+    };
+
+    scrollEl.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      scrollEl.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [shouldVirtualize, scrollContainerRef, hasBatchBar]);
+
+  useLayoutEffect(() => {
+    if (!shouldVirtualize || !tbodyRef.current) return;
+    const dataRow = tbodyRef.current.querySelector('tr:not([data-spacer="true"])') as HTMLElement | null;
+    if (!dataRow) return;
+    const measured = Math.round(dataRow.getBoundingClientRect().height);
+    if (measured >= 44 && measured <= 140) {
+      setRowHeight((prev) => (Math.abs(prev - measured) <= 2 ? prev : measured));
+    }
+  }, [shouldVirtualize, totalItems]);
+
+  let rowsNode: React.ReactNode;
+  if (!shouldVirtualize) {
+    rowsNode = (
+      <>
+        {novels.map((novel, idx) => (
+          <NovelRow
+            key={`syosetu-${novel.seriesCode}`}
+            novel={novel}
+            coverUrl={coverMap[novel.seriesCode] ?? novel.coverUrl}
+            isSelected={selectedCode === novel.seriesCode}
+            isChecked={checkedCodes.has(novel.seriesCode)}
+            eagerImage={idx < EAGER_ROW_COUNT}
+            onSelect={onSelect}
+            onToggleCheck={onToggleCheck}
+          />
+        ))}
+
+        {bookmeterBooks.map((book, idx) => (
+          <BookmeterRow
+            key={`bm-${book.bookId}`}
+            book={book}
+            isSelected={selectedBookmeterId === book.bookId}
+            eagerImage={novels.length + idx < EAGER_ROW_COUNT}
+            onSelect={onSelectBookmeter}
+          />
+        ))}
+      </>
+    );
+  } else {
+    const relativeScrollTop = Math.max(0, scrollTop - tbodyOffsetTop);
+    const startIndex = Math.max(0, Math.floor(relativeScrollTop / rowHeight) - OVERSCAN_ROWS);
+    const endIndex = Math.min(
+      totalItems,
+      Math.ceil((relativeScrollTop + viewportHeight) / rowHeight) + OVERSCAN_ROWS
+    );
+    const topSpacer = startIndex * rowHeight;
+    const bottomSpacer = Math.max(0, (totalItems - endIndex) * rowHeight);
+
+    const visibleRows: React.ReactNode[] = [];
+    for (let idx = startIndex; idx < endIndex; idx++) {
+      if (idx < novels.length) {
+        const novel = novels[idx];
+        visibleRows.push(
+          <NovelRow
+            key={`syosetu-${novel.seriesCode}`}
+            novel={novel}
+            coverUrl={coverMap[novel.seriesCode] ?? novel.coverUrl}
+            isSelected={selectedCode === novel.seriesCode}
+            isChecked={checkedCodes.has(novel.seriesCode)}
+            eagerImage={idx < EAGER_ROW_COUNT}
+            onSelect={onSelect}
+            onToggleCheck={onToggleCheck}
+          />
+        );
+      } else {
+        const book = bookmeterBooks[idx - novels.length];
+        if (!book) continue;
+        visibleRows.push(
+          <BookmeterRow
+            key={`bm-${book.bookId}`}
+            book={book}
+            isSelected={selectedBookmeterId === book.bookId}
+            eagerImage={idx < EAGER_ROW_COUNT}
+            onSelect={onSelectBookmeter}
+          />
+        );
+      }
+    }
+
+    rowsNode = (
+      <>
+        {topSpacer > 0 && (
+          <tr data-spacer="true" aria-hidden="true">
+            <td colSpan={6} style={{ height: topSpacer, padding: 0, border: 'none' }} />
+          </tr>
+        )}
+        {visibleRows}
+        {bottomSpacer > 0 && (
+          <tr data-spacer="true" aria-hidden="true">
+            <td colSpan={6} style={{ height: bottomSpacer, padding: 0, border: 'none' }} />
+          </tr>
+        )}
+      </>
+    );
+  }
 
   return (
-    <div className="book-table-wrap">
+    <div ref={wrapRef} className="book-table-wrap">
       <table className="book-table">
         <thead>
           <tr>
@@ -272,30 +427,7 @@ export const BookList: React.FC<BookListProps> = React.memo(function BookList({
             <th>{t('table.kobo')}</th>
           </tr>
         </thead>
-        <tbody>
-          {novels.map((novel, idx) => (
-            <NovelRow
-              key={`syosetu-${novel.seriesCode}`}
-              novel={novel}
-              coverUrl={coverMap[novel.seriesCode]}
-              isSelected={selectedCode === novel.seriesCode}
-              isChecked={checkedCodes.has(novel.seriesCode)}
-              eagerImage={idx < EAGER_ROW_COUNT}
-              onSelect={onSelect}
-              onToggleCheck={onToggleCheck}
-            />
-          ))}
-
-          {bookmeterBooks.map((book, idx) => (
-            <BookmeterRow
-              key={`bm-${book.bookId}`}
-              book={book}
-              isSelected={selectedBookmeterId === book.bookId}
-              eagerImage={novels.length + idx < EAGER_ROW_COUNT}
-              onSelect={onSelectBookmeter}
-            />
-          ))}
-        </tbody>
+        <tbody ref={tbodyRef}>{rowsNode}</tbody>
       </table>
     </div>
   );
