@@ -404,4 +404,138 @@ describe('KoboService', () => {
     expect(opf).toContain('properties="cover-image"');
     expect(opf).toContain('<meta name="cover" content="cover-image" />');
   });
+
+  it('preserves Kobo reading position and updates ___FileSize when resending an updated book, and pushes desktop progress when changed', async () => {
+    const { default: JSZip } = await import('jszip');
+    const appDir = makeTempDir();
+    const fakeKoboMount = makeTempDir();
+    const koboDotDir = path.join(fakeKoboMount, '.kobo');
+    fs.mkdirSync(koboDotDir, { recursive: true });
+
+    const store = new LibraryStore(appDir);
+    store.updateSettings({
+      koboCustomMountPath: fakeKoboMount,
+      koboSubfolderTemplate: 'Syosetu/{author}',
+      koboPreferKepub: true,
+    });
+
+    const paths = store.getLibraryPaths();
+    for (const ch of [1, 2, 3]) {
+      const chPath = getChapterCachePath(paths, 'n9999pp', ch);
+      fs.mkdirSync(path.dirname(chPath), { recursive: true });
+      fs.writeFileSync(
+        chPath,
+        `<h1 class="p-novel__title">第${ch}話</h1><div class="js-novel-text"><p>本文${ch}</p></div>`
+      );
+    }
+
+    const now = new Date().toISOString();
+    store.upsertNovel({
+      seriesCode: 'n9999pp',
+      sourceSite: 'ncode',
+      url: 'https://ncode.syosetu.com/n9999pp/',
+      title: '進捗保持テスト',
+      author: '著者P',
+      synopsis: '',
+      tags: [],
+      shelves: [],
+      publicationStatus: 'ongoing',
+      isShortStory: false,
+      totalRemoteChapters: 3,
+      cachedChapters: 3,
+      builtChapters: 0,
+      chapters: [1, 2, 3].map((i) => ({ index: i, title: `第${i}話`, cached: true })),
+      readingStatus: 'reading',
+      currentChapter: 2,
+      readingPercent: 67,
+      notes: '',
+      coverPalette: 'indigo',
+      buildOptions: createDefaultBuildOptions(store.getSettings()),
+      addedAt: now,
+      updatedAt: now,
+    });
+
+    const koboService = new KoboService(store);
+
+    // 1. Initial send (book not yet in KoboReader.sqlite): verify KEPUB start-reading landmark points to ch_2
+    const initialSend = await koboService.sendToKobo(['n9999pp'], fakeKoboMount);
+    expect(initialSend.errors).toEqual([]);
+    const destPath = initialSend.sent[0].destinationPath;
+    const initialZip = await JSZip.loadAsync(fs.readFileSync(destPath));
+    const initialOpf = await initialZip.file('OEBPS/content.opf')!.async('string');
+    const initialNav = await initialZip.file('OEBPS/nav.xhtml')!.async('string');
+    expect(initialOpf).toContain('<reference type="text" title="本文" href="ch_2.xhtml" />');
+    expect(initialNav).toContain('epub:type="bodymatter" href="ch_2.xhtml"');
+
+    // 2. Simulate Kobo importing the book and user reading to exact sentence #kobo.12.3 in ch_2
+    const relPath = store.getNovel('n9999pp')!.koboSync!.filePath;
+    const bookContentId = `file:///mnt/onboard/${relPath}`;
+    const exactBookmark = `${bookContentId}!!OEBPS/ch_2.xhtml#kobo.12.3`;
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    db.run(`
+      CREATE TABLE content (
+        ContentID TEXT PRIMARY KEY,
+        ContentType TEXT,
+        BookID TEXT,
+        Title TEXT,
+        Attribution TEXT,
+        ___FileSize INTEGER,
+        ___PercentRead INTEGER,
+        ReadStatus INTEGER,
+        DateLastRead TEXT,
+        TimeSpentReading INTEGER,
+        ChapterIDBookmarked TEXT,
+        ReadStateSynced TEXT,
+        IsDownloaded TEXT
+      );
+    `);
+    db.run(
+      `INSERT INTO content VALUES (?, '6', NULL, ?, ?, 1234, 67, 1, '2026-12-26T18:00:00Z', 900, ?, 'true', 'true')`,
+      [bookContentId, '進捗保持テスト', '著者P', exactBookmark]
+    );
+    const dbPath = path.join(koboDotDir, 'KoboReader.sqlite');
+    fs.writeFileSync(dbPath, Buffer.from(db.export()));
+    db.close();
+
+    // 3. Add chapter 4 and resend to Kobo (desktop still at chapter 2):
+    //    ___FileSize should update to new file size, while exact sentence bookmark #kobo.12.3 is preserved!
+    const ch4Path = getChapterCachePath(paths, 'n9999pp', 4);
+    fs.writeFileSync(
+      ch4Path,
+      '<h1 class="p-novel__title">第4話</h1><div class="js-novel-text"><p>新着エピソード本文4</p></div>'
+    );
+    store.patchNovel('n9999pp', {
+      totalRemoteChapters: 4,
+      chapters: [1, 2, 3, 4].map((i) => ({ index: i, title: `第${i}話`, cached: true })),
+    });
+
+    const resend = await koboService.sendToKobo(['n9999pp'], fakeKoboMount);
+    expect(resend.errors).toEqual([]);
+    const newSize = fs.statSync(destPath).size;
+
+    const dbAfterResend = new SQL.Database(new Uint8Array(fs.readFileSync(dbPath)));
+    const rowAfterResend = dbAfterResend.exec(
+      "SELECT ___FileSize, ChapterIDBookmarked, ReadStatus FROM content WHERE ContentType = '6'"
+    )[0].values[0];
+    dbAfterResend.close();
+    expect(rowAfterResend[0]).toBe(newSize);
+    expect(rowAfterResend[1]).toBe(exactBookmark);
+    expect(rowAfterResend[2]).toBe(1);
+
+    // 4. User manually changes progress in desktop app to chapter 3 and resends:
+    //    KoboReader.sqlite should now point to ch_3#kobo.0.1!
+    store.patchNovel('n9999pp', { currentChapter: 3 });
+    await koboService.sendToKobo(['n9999pp'], fakeKoboMount);
+
+    const dbAfterJump = new SQL.Database(new Uint8Array(fs.readFileSync(dbPath)));
+    const rowAfterJump = dbAfterJump.exec(
+      "SELECT ChapterIDBookmarked, ___PercentRead, ReadStatus, ReadStateSynced FROM content WHERE ContentType = '6'"
+    )[0].values[0];
+    dbAfterJump.close();
+    expect(rowAfterJump[0]).toBe(`${bookContentId}!!OEBPS/ch_3.xhtml#kobo.0.1`);
+    expect(rowAfterJump[1]).toBe(75);
+    expect(rowAfterJump[2]).toBe(1);
+    expect(rowAfterJump[3]).toBe('false');
+  });
 });

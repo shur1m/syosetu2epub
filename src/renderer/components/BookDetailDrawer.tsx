@@ -28,6 +28,7 @@ import {
 } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
 import { COVER_THEMES, getCoverTheme, renderCoverCanvasDataUrl } from '../utils/coverRenderer';
+import { getNovelCanonicalShelf } from '../utils/shelfMapping';
 
 interface BookDetailDrawerProps {
   novel: NovelRecord;
@@ -61,6 +62,7 @@ interface BookDetailDrawerProps {
   onRevealFile: (filePath: string) => Promise<void>;
   onOpenExternal: (url: string) => Promise<void>;
   onOpenReader: (seriesCode: string, chapterIndex: number) => void;
+  onClearCache: (seriesCode: string) => Promise<void>;
   onDelete: (seriesCode: string, deleteFiles: boolean) => Promise<void>;
 }
 
@@ -86,6 +88,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   onRevealFile,
   onOpenExternal,
   onOpenReader,
+  onClearCache,
   onDelete,
 }) => {
   const { t } = useI18n();
@@ -99,12 +102,19 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   const [shelfDraft, setShelfDraft] = useState('');
   const [customTitleDraft, setCustomTitleDraft] = useState(novel.customTitle || '');
   const [notesDraft, setNotesDraft] = useState(novel.notes || '');
+  const [chapterDraft, setChapterDraft] = useState(String(novel.currentChapter));
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  React.useEffect(() => {
+    setChapterDraft(String(novel.currentChapter));
+  }, [novel.seriesCode, novel.currentChapter]);
 
   React.useEffect(() => {
     setCustomTitleDraft(novel.customTitle || '');
     setNotesDraft(novel.notes || '');
     setRangeMax(String(Math.max(1, novel.cachedChapters || novel.totalRemoteChapters)));
+    setConfirmClearCache(false);
     setConfirmDelete(false);
   }, [novel.seriesCode, novel.customTitle, novel.notes, novel.cachedChapters, novel.totalRemoteChapters]);
 
@@ -168,6 +178,24 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
     onUpdateMeta(novel.seriesCode, {
       shelves: novel.shelves.filter((s) => s !== shelf),
     });
+  };
+
+  const commitChapterDraft = () => {
+    const trimmed = chapterDraft.trim();
+    if (trimmed === '') {
+      setChapterDraft(String(novel.currentChapter));
+      return;
+    }
+    const parsed = parseInt(trimmed, 10);
+    if (Number.isNaN(parsed)) {
+      setChapterDraft(String(novel.currentChapter));
+      return;
+    }
+    const clamped = Math.max(0, Math.min(totalDenom, parsed));
+    setChapterDraft(String(clamped));
+    if (clamped !== novel.currentChapter) {
+      onUpdateMeta(novel.seriesCode, { currentChapter: clamped });
+    }
   };
 
   const parsedRange = () => {
@@ -297,7 +325,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
               {novel.publicationStatus === 'ongoing' && (
                 <span className="badge badge-soft-indigo">{t('pub.ongoing')}</span>
               )}
-              {newChapters > 0 && (
+              {newChapters > 0 && getNovelCanonicalShelf(novel) !== 'read' && (
                 <span className="badge badge-soft-vermilion">
                   {t('badge.newChapters', { count: newChapters })}
                 </span>
@@ -425,10 +453,17 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 className="stepper-input"
                 min={0}
                 max={totalDenom}
-                value={novel.currentChapter}
-                onChange={(e) => {
-                  const val = Math.max(0, Math.min(totalDenom, parseInt(e.target.value, 10) || 0));
-                  onUpdateMeta(novel.seriesCode, { currentChapter: val });
+                value={chapterDraft}
+                onChange={(e) => setChapterDraft(e.target.value)}
+                onBlur={commitChapterDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitChapterDraft();
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    setChapterDraft(String(novel.currentChapter));
+                    e.currentTarget.blur();
+                  }
                 }}
                 aria-label={t('drawer.readingProgress')}
               />
@@ -596,6 +631,48 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
                 </button>
               )}
             </div>
+
+            {(novel.cachedChapters > 0 || Boolean(novel.epubPath) || Boolean(novel.kepubPath)) && (
+              !confirmClearCache ? (
+                <button
+                  type="button"
+                  id="btn-clear-cache-epub"
+                  className="btn btn-sm btn-danger"
+                  disabled={isDownloading}
+                  onClick={() => setConfirmClearCache(true)}
+                >
+                  <Trash2 size={13} />
+                  {t('drawer.clearCacheAndEpub')}
+                </button>
+              ) : (
+                <div className="section-card" style={{ borderColor: 'var(--accent-vermilion)' }}>
+                  <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+                    {t('drawer.confirmClearCache', { title: displayTitle })}
+                  </div>
+                  <div className="row-gap">
+                    <button
+                      type="button"
+                      id="btn-confirm-clear-cache-epub"
+                      className="btn btn-xs btn-danger"
+                      disabled={isDownloading}
+                      onClick={async () => {
+                        await onClearCache(novel.seriesCode);
+                        setConfirmClearCache(false);
+                      }}
+                    >
+                      {t('drawer.confirmClearCacheBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-ghost"
+                      onClick={() => setConfirmClearCache(false)}
+                    >
+                      {t('drawer.cancel')}
+                    </button>
+                  </div>
+                </div>
+              )
+            )}
           </div>
         </div>
 

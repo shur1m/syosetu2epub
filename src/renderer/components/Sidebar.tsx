@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { BookmeterAccountStatus, BookmeterBook, KoboDevice, NovelRecord } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
-import { getNovelCanonicalShelf } from '../utils/shelfMapping';
+import { getNovelCanonicalShelf, hasNewChaptersUpdate } from '../utils/shelfMapping';
 
 export type NavFilter =
   | 'all'
@@ -101,7 +101,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     stacked: novelShelfCounts.stacked + bmShelfCounts.stacked,
     wish: novelShelfCounts.wish + bmShelfCounts.wish,
     on_hold: novels.filter((n) => n.readingStatus === 'on_hold' || n.readingStatus === 'dropped').length,
-    updates: novels.filter((n) => n.totalRemoteChapters > n.cachedChapters).length,
+    updates: novels.filter(hasNewChaptersUpdate).length,
     on_kobo: novels.filter((n) => Boolean(n.koboSync?.filePath)).length,
   };
 

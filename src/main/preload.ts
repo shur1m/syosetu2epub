@@ -28,6 +28,7 @@ const api: DesktopAPI = {
   checkAllUpdates: () => ipcRenderer.invoke('library:checkAll'),
   updateNovelMeta: (seriesCode: string, patch: Partial<NovelRecord>) =>
     ipcRenderer.invoke('library:updateMeta', seriesCode, patch),
+  clearNovelCache: (seriesCode: string) => ipcRenderer.invoke('library:clearCache', seriesCode),
   deleteNovel: (seriesCode: string, deleteFiles: boolean) =>
     ipcRenderer.invoke('library:delete', seriesCode, deleteFiles),
 

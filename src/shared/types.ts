@@ -375,6 +375,7 @@ export interface DesktopAPI {
   checkNovelUpdates: (seriesCode: string) => Promise<UpdateCheckResult>;
   checkAllUpdates: () => Promise<UpdateCheckResult[]>;
   updateNovelMeta: (seriesCode: string, patch: Partial<NovelRecord>) => Promise<NovelRecord>;
+  clearNovelCache: (seriesCode: string) => Promise<NovelRecord>;
   deleteNovel: (seriesCode: string, deleteFiles: boolean) => Promise<void>;
 
   // Building & Export

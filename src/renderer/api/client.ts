@@ -476,6 +476,25 @@ function createBrowserPreviewApi(): DesktopAPI {
       notifyLib();
       return merged;
     },
+    clearNovelCache: async (code) => {
+      const idx = novels.findIndex((n) => n.seriesCode === code);
+      if (idx < 0) throw new Error('Not found');
+      const cur = novels[idx];
+      const cleared: NovelRecord = {
+        ...cur,
+        cachedChapters: 0,
+        builtChapters: 0,
+        chapters: cur.chapters.map((ch) => ({ ...ch, cached: false })),
+        epubPath: undefined,
+        kepubPath: undefined,
+        lastDownloadedAt: undefined,
+        lastBuiltAt: undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      novels[idx] = cleared;
+      notifyLib();
+      return cleared;
+    },
     deleteNovel: async (code) => {
       novels = novels.filter((n) => n.seriesCode !== code);
       notifyLib();

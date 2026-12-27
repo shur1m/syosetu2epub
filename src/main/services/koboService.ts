@@ -510,20 +510,41 @@ export class KoboService {
       );
       const libraryTotalChapters = Math.max(novel.cachedChapters, novel.totalRemoteChapters, 1);
 
-      // Don't wipe out existing desktop reading progress if the Kobo copy is completely untouched/unread
+      // Don't wipe out existing desktop reading progress if the Kobo copy is completely untouched/unread;
+      // instead push desktop progress into KoboReader.sqlite so opening the book resumes where you left off.
       if (!koboHasProgress && (novel.currentChapter > 0 || novel.readingPercent > 0)) {
+        const format: ExportFormat = entry.filePath?.endsWith('.kepub.epub')
+          ? 'kepub'
+          : novel.koboSync?.format || 'epub';
+        let pushedPct = entry.percentRead;
+        let pushedStatus = entry.readStatus;
+        let pushedDate = entry.dateLastRead;
+
+        if (entry.filePath && novel.currentChapter > 0) {
+          const pushed = await this.updateKoboDatabaseEntry({
+            mountPath,
+            relPath: entry.filePath,
+            novel,
+            format,
+            forceWriteProgress: true,
+          });
+          if (pushed) {
+            pushedPct = pushed.percentRead;
+            pushedStatus = pushed.readStatus;
+            pushedDate = pushed.dateLastRead;
+          }
+        }
+
         this.store.patchNovel(novel.seriesCode, {
           koboSync: {
             filePath: entry.filePath || novel.koboSync?.filePath || '',
-            format: entry.filePath?.endsWith('.kepub.epub')
-              ? 'kepub'
-              : novel.koboSync?.format || 'epub',
+            format,
             syncedAt: novel.koboSync?.syncedAt || new Date().toISOString(),
             syncedChapters:
               novel.koboSync?.syncedChapters || novel.builtChapters || novel.cachedChapters,
-            koboPercentRead: entry.percentRead,
-            koboReadStatus: entry.readStatus,
-            koboDateLastRead: entry.dateLastRead,
+            koboPercentRead: pushedPct,
+            koboReadStatus: pushedStatus,
+            koboDateLastRead: pushedDate,
           },
         });
         continue;
@@ -706,6 +727,16 @@ export class KoboService {
           fs.closeSync(fd);
         }
 
+        // Preserve (or initialize) reading progress in KoboReader.sqlite and update ___FileSize
+        // so Kobo does not treat the updated file as a brand-new unread book and reset to page 1.
+        const dbSyncResult = await this.updateKoboDatabaseEntry({
+          mountPath,
+          relPath: destRelPath,
+          fileSize: data.length,
+          novel: refreshedNovel,
+          format,
+        });
+
         this.store.patchNovel(seriesCode, {
           koboSync: {
             ...refreshedNovel.koboSync,
@@ -713,6 +744,13 @@ export class KoboService {
             format,
             syncedAt: new Date().toISOString(),
             syncedChapters: refreshedNovel.builtChapters || refreshedNovel.cachedChapters,
+            ...(dbSyncResult
+              ? {
+                  koboPercentRead: dbSyncResult.percentRead,
+                  koboReadStatus: dbSyncResult.readStatus,
+                  koboDateLastRead: dbSyncResult.dateLastRead,
+                }
+              : {}),
           },
         });
 
@@ -726,6 +764,244 @@ export class KoboService {
     }
 
     return { sent, errors };
+  }
+
+  /**
+   * Safely updates an existing book row in KoboReader.sqlite:
+   * - Updates `___FileSize` when replacing a file so Kobo Nickel does not wipe reading progress on eject.
+   * - Preserves Kobo's exact sentence-level `ChapterIDBookmarked` when Kobo is already at the same chapter,
+   *   or writes the desktop app's `currentChapter` / `___PercentRead` / `ReadStatus` when Kobo is unread
+   *   or the user updated the chapter in the desktop app.
+   */
+  private async updateKoboDatabaseEntry(params: {
+    mountPath: string;
+    relPath: string;
+    fileSize?: number;
+    novel: NovelRecord;
+    format: ExportFormat;
+    forceWriteProgress?: boolean;
+  }): Promise<{ percentRead: number; readStatus: number; dateLastRead?: string } | null> {
+    const { mountPath, relPath, fileSize, novel, format, forceWriteProgress } = params;
+    const dbPath = path.join(mountPath, '.kobo', 'KoboReader.sqlite');
+    if (!fs.existsSync(dbPath)) {
+      return null;
+    }
+
+    // Safety guard: do not modify if an uncheckpointed non-empty WAL exists
+    const walPath = `${dbPath}-wal`;
+    try {
+      if (fs.existsSync(walPath) && fs.statSync(walPath).size > 0) {
+        return null;
+      }
+    } catch {
+      // ignore stat errors
+    }
+
+    const dbBuffer = fs.readFileSync(dbPath);
+    const SQL = await getSqlJs();
+    const db = new SQL.Database(new Uint8Array(dbBuffer));
+
+    try {
+      const pragmaRes = db.exec('PRAGMA table_info(content)');
+      const availableCols = new Set<string>();
+      if (pragmaRes.length > 0) {
+        for (const row of pragmaRes[0].values) {
+          if (typeof row[1] === 'string') {
+            availableCols.add(row[1]);
+          }
+        }
+      }
+      if (!availableCols.has('ContentID')) {
+        return null;
+      }
+
+      const selectCols = [
+        'ContentID',
+        availableCols.has('ChapterIDBookmarked')
+          ? 'ChapterIDBookmarked'
+          : 'NULL AS ChapterIDBookmarked',
+        availableCols.has('___PercentRead') ? '___PercentRead' : '0 AS ___PercentRead',
+        availableCols.has('ReadStatus') ? 'ReadStatus' : '0 AS ReadStatus',
+        availableCols.has('DateLastRead') ? 'DateLastRead' : 'NULL AS DateLastRead',
+      ];
+      const typeFilter = availableCols.has('ContentType')
+        ? "WHERE (ContentType = '6' OR ContentType = 6)"
+        : '';
+
+      const res = db.exec(`SELECT ${selectCols.join(', ')} FROM content ${typeFilter}`);
+      if (res.length === 0) return null;
+
+      const targetNorm = relPath.replace(/\\/g, '/').toLowerCase();
+      let matchedRow: {
+        contentId: string;
+        bookmark?: string;
+        percentRead: number;
+        readStatus: number;
+        dateLastRead?: string;
+      } | null = null;
+      let kepubBookmarkUsesPrefix: boolean | null = null;
+
+      for (const row of res[0].values) {
+        const cid = String(row[0] || '');
+        const bm = row[1] ? String(row[1]) : undefined;
+        if (
+          kepubBookmarkUsesPrefix === null &&
+          bm &&
+          cid.toLowerCase().endsWith('.kepub.epub')
+        ) {
+          kepubBookmarkUsesPrefix = bm.includes('!!');
+        }
+        if (!cid.startsWith('file:///mnt/onboard/')) continue;
+        const rawRel = cid.slice('file:///mnt/onboard/'.length);
+        let decodedRel = rawRel;
+        try {
+          decodedRel = decodeURIComponent(rawRel);
+        } catch {
+          // keep raw
+        }
+        if (
+          rawRel.replace(/\\/g, '/').toLowerCase() === targetNorm ||
+          decodedRel.replace(/\\/g, '/').toLowerCase() === targetNorm
+        ) {
+          matchedRow = {
+            contentId: cid,
+            bookmark: bm,
+            percentRead: Math.max(0, Math.min(100, Math.round(Number(row[2] || 0)))),
+            readStatus: Number(row[3] || 0),
+            dateLastRead: row[4] ? String(row[4]) : undefined,
+          };
+        }
+      }
+
+      if (!matchedRow) {
+        return null;
+      }
+
+      const updates: string[] = [];
+      const values: Array<string | number | null> = [];
+
+      if (fileSize !== undefined && availableCols.has('___FileSize')) {
+        updates.push('___FileSize = ?');
+        values.push(fileSize);
+      }
+
+      const existingChapter = extractChapterFromBookmark(matchedRow.bookmark, novel);
+      const shouldWriteProgress =
+        novel.currentChapter > 0 &&
+        (Boolean(forceWriteProgress) ||
+          !matchedRow.bookmark ||
+          matchedRow.readStatus === 0 ||
+          (existingChapter !== undefined && existingChapter !== novel.currentChapter));
+
+      let resultPercent = matchedRow.percentRead;
+      let resultStatus = matchedRow.readStatus;
+      let resultDate = matchedRow.dateLastRead;
+
+      if (shouldWriteProgress) {
+        const totalChapters = Math.max(
+          novel.builtChapters || 0,
+          novel.cachedChapters || 0,
+          novel.totalRemoteChapters || 0,
+          1
+        );
+        const targetChapter = Math.max(1, Math.min(novel.currentChapter, totalChapters));
+        const pct = Math.max(1, Math.min(100, Math.round((targetChapter / totalChapters) * 100)));
+        const readStatus = novel.readingStatus === 'completed' || pct >= 100 ? 2 : 1;
+        const dateLastRead = novel.lastReadAt || new Date().toISOString();
+
+        // Check if Kobo already has a ContentType=9 row for this chapter to match its exact ContentID
+        let chapterContentId: string | undefined;
+        if (availableCols.has('BookID') && availableCols.has('ContentType')) {
+          try {
+            const stmt = db.prepare(
+              "SELECT ContentID FROM content WHERE BookID = ? AND (ContentType = '9' OR ContentType = 9)"
+            );
+            stmt.bind([matchedRow.contentId]);
+            const targetPattern = new RegExp(`(?:^|[!/#(])(?:OEBPS/|Text/)?ch_${targetChapter}\\.xhtml(?:$|-)`, 'i');
+            while (stmt.step()) {
+              const chRow = stmt.get();
+              const chCid = String(chRow[0] || '');
+              if (targetPattern.test(chCid)) {
+                chapterContentId = chCid;
+                break;
+              }
+            }
+            stmt.free();
+          } catch {
+            // ignore chapter row lookup errors
+          }
+        }
+
+        let bookmarkStr: string;
+        if (format === 'kepub') {
+          const usePrefix = kepubBookmarkUsesPrefix !== false;
+          if (chapterContentId) {
+            bookmarkStr = `${chapterContentId.replace(/-\d+$/, '')}#kobo.0.1`;
+          } else if (usePrefix) {
+            bookmarkStr = `${matchedRow.contentId}!!OEBPS/ch_${targetChapter}.xhtml#kobo.0.1`;
+          } else {
+            bookmarkStr = `OEBPS/ch_${targetChapter}.xhtml#kobo.0.1`;
+          }
+        } else {
+          bookmarkStr = chapterContentId || `OEBPS/ch_${targetChapter}.xhtml`;
+        }
+
+        if (availableCols.has('ChapterIDBookmarked')) {
+          updates.push('ChapterIDBookmarked = ?');
+          values.push(bookmarkStr);
+        }
+        if (availableCols.has('___PercentRead')) {
+          updates.push('___PercentRead = ?');
+          values.push(pct);
+        }
+        if (availableCols.has('ReadStatus')) {
+          updates.push('ReadStatus = ?');
+          values.push(readStatus);
+        }
+        if (availableCols.has('DateLastRead')) {
+          updates.push('DateLastRead = ?');
+          values.push(dateLastRead);
+        }
+        if (availableCols.has('ReadStateSynced')) {
+          updates.push('ReadStateSynced = ?');
+          values.push('false');
+        }
+        if (format === 'epub' && availableCols.has('AdobeLocation')) {
+          updates.push('AdobeLocation = ?');
+          values.push(null);
+        }
+
+        resultPercent = pct;
+        resultStatus = readStatus;
+        resultDate = dateLastRead;
+      }
+
+      if (updates.length > 0) {
+        values.push(matchedRow.contentId);
+        db.run(`UPDATE content SET ${updates.join(', ')} WHERE ContentID = ?`, values);
+
+        const exported = Buffer.from(db.export());
+        const tmpPath = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+        const fd = fs.openSync(tmpPath, 'w');
+        try {
+          fs.writeSync(fd, exported);
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.renameSync(tmpPath, dbPath);
+      }
+
+      return {
+        percentRead: resultPercent,
+        readStatus: resultStatus,
+        dateLastRead: resultDate,
+      };
+    } catch {
+      return null;
+    } finally {
+      db.close();
+    }
   }
 
   public async ejectDevice(mountPath: string): Promise<{ success: boolean; message: string }> {

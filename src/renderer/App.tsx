@@ -31,7 +31,7 @@ import { ToastContainer, ToastMessage } from './components/ToastContainer';
 import { SortKey, TopBar, ViewMode } from './components/TopBar';
 import { I18nProvider } from './i18n/I18nContext';
 import { translate, TranslationKey } from './i18n/translations';
-import { getNovelCanonicalShelf } from './utils/shelfMapping';
+import { getNovelCanonicalShelf, hasNewChaptersUpdate } from './utils/shelfMapping';
 
 type SourceFilter = 'all' | 'syosetu' | 'bookmeter';
 
@@ -283,7 +283,7 @@ export const App: React.FC = () => {
       ) {
         return false;
       }
-      if (activeFilter === 'updates' && n.totalRemoteChapters <= n.cachedChapters) return false;
+      if (activeFilter === 'updates' && !hasNewChaptersUpdate(n)) return false;
       if (activeFilter === 'on_kobo' && !n.koboSync?.filePath) return false;
       if (activeFilter.startsWith('shelf:')) {
         const shelfName = activeFilter.slice(6);
@@ -919,6 +919,19 @@ export const App: React.FC = () => {
                     onOpenReader={(code, chIdx) =>
                       setReaderState({ seriesCode: code, chapterIndex: chIdx })
                     }
+                    onClearCache={async (code) => {
+                      try {
+                        await api.clearNovelCache(code);
+                        await refreshLibrary();
+                        pushToast('info', t('toast.cacheCleared'));
+                      } catch (err) {
+                        pushToast(
+                          'error',
+                          t('drawer.clearCacheAndEpub'),
+                          err instanceof Error ? err.message : String(err)
+                        );
+                      }
+                    }}
                     onDelete={async (code, deleteFiles) => {
                       await api.deleteNovel(code, deleteFiles);
                       setSelectedCode(null);

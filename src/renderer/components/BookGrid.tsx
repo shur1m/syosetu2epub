@@ -3,7 +3,7 @@ import { BookMarked, Check, MessageSquareText, Tablet } from 'lucide-react';
 import { BookmeterBook, NovelRecord } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
 import { getCoverTheme } from '../utils/coverRenderer';
-import { getBookmeterShelfBadgeClass } from '../utils/shelfMapping';
+import { getBookmeterShelfBadgeClass, hasNewChaptersUpdate } from '../utils/shelfMapping';
 
 interface BookGridProps {
   novels: NovelRecord[];
@@ -119,7 +119,9 @@ export const BookGrid: React.FC<BookGridProps> = ({
         const displayTitle = novel.customTitle || novel.title;
         const coverUrl = coverMap[novel.seriesCode];
         const theme = getCoverTheme(novel.coverPalette);
-        const newChapters = Math.max(0, novel.totalRemoteChapters - novel.cachedChapters);
+        const newChapters = hasNewChaptersUpdate(novel)
+          ? Math.max(0, novel.totalRemoteChapters - novel.cachedChapters)
+          : 0;
         const isOnKobo = Boolean(novel.koboSync?.filePath);
         const koboNeedsUpdate =
           isOnKobo && (novel.koboSync?.syncedChapters || 0) < novel.cachedChapters;

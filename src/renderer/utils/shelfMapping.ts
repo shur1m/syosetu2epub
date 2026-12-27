@@ -23,6 +23,11 @@ export function getNovelCanonicalShelf(novel: NovelRecord): BookmeterShelf | nul
   }
 }
 
+export function hasNewChaptersUpdate(novel: NovelRecord): boolean {
+  if (getNovelCanonicalShelf(novel) === 'read') return false;
+  return novel.totalRemoteChapters > novel.cachedChapters;
+}
+
 export function getBookmeterShelfBadgeClass(shelf: BookmeterShelf): string {
   switch (shelf) {
     case 'reading':

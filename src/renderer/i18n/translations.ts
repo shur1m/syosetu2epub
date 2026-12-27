@@ -270,6 +270,9 @@ const en = {
   'drawer.deleteAndClear': 'Delete & Clear Cache',
   'drawer.keepFiles': 'Keep Files',
   'drawer.cancel': 'Cancel',
+  'drawer.clearCacheAndEpub': 'Delete Cache & EPUB',
+  'drawer.confirmClearCache': 'Delete cached chapters and built EPUB/KEPUB for "{title}"? Your library entry and reading progress will be kept.',
+  'drawer.confirmClearCacheBtn': 'Delete Cache & EPUB',
 
   // Add Novel Modal
   'addModal.title': 'Add Syosetu Novel',
@@ -461,6 +464,7 @@ const en = {
   'toast.exported': 'Exported {format}',
   'toast.settingsSaved': 'Settings saved',
   'toast.bookRemoved': 'Book removed from library',
+  'toast.cacheCleared': 'Deleted cached chapters & EPUB',
   'toast.markedRead': 'Marked read through Chapter {chapter}',
   'toast.cliImported': 'Imported {count} novel(s) from CLI',
   'toast.cliAllImported': 'All CLI novels are already in your library',
@@ -686,6 +690,9 @@ const ja: Record<TranslationKey, string> = {
   'drawer.deleteAndClear': 'キャッシュごと削除',
   'drawer.keepFiles': 'ファイルは残す',
   'drawer.cancel': 'キャンセル',
+  'drawer.clearCacheAndEpub': 'キャッシュとEPUBを削除',
+  'drawer.confirmClearCache': '「{title}」のキャッシュ済みエピソードと生成済みEPUB/KEPUBを削除しますか？（ライブラリ登録と読書進捗は保持されます）',
+  'drawer.confirmClearCacheBtn': 'キャッシュとEPUBを削除',
 
   // Add Novel Modal
   'addModal.title': 'なろう小説を追加',
@@ -876,6 +883,7 @@ const ja: Record<TranslationKey, string> = {
   'toast.exported': '{format}を書き出しました',
   'toast.settingsSaved': '設定を保存しました',
   'toast.bookRemoved': 'ライブラリから削除しました',
+  'toast.cacheCleared': 'キャッシュとEPUBを削除しました',
   'toast.markedRead': '第{chapter}話まで読了にしました',
   'toast.cliImported': 'CLIから{count}作品をインポートしました',
   'toast.cliAllImported': 'CLIの作品はすべて登録済みです',

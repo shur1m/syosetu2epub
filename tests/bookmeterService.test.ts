@@ -110,6 +110,61 @@ describe('Bookmeter parsers & helpers', () => {
     });
   });
 
+  it('parses live Bookmeter partial search and monthly ranking HTML markup', () => {
+    const partialHtml = `
+      <span id="contents">
+        <div class="books book-list book-list--grid">
+          <ul class="book-list__group">
+            <li class="group__book">
+              <div class="book__thumbnail">
+                <div class="thumbnail__cover">
+                  <a href="/books/23367705"><img alt="夏帆　The Tale of KAHO" src="https://m.media-amazon.com/images/I/31XY129V1hL._SL500_.jpg" /></a>
+                </div>
+              </div>
+              <div class="book__detail">
+                <div class="detail__title"><a href="/books/23367705">夏帆　The Tale of KAHO</a></div>
+                <ul class="detail__authors"><li><a href="/search?author=test">村上春樹</a></li></ul>
+                <div class="detail__page">352</div>
+                <dl class="detail__options"><dt class="options__title">登録</dt><dd class="options__item">6000</dd></dl>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </span>
+    `;
+    const searchItems = parseBookmeterBooksHtml(partialHtml);
+    expect(searchItems).toHaveLength(1);
+    expect(searchItems[0]).toMatchObject({
+      bookId: '23367705',
+      title: '夏帆　The Tale of KAHO',
+      author: '村上春樹',
+      coverUrl: 'https://m.media-amazon.com/images/I/31XY129V1hL._SL500_.jpg',
+      pageCount: 352,
+      registrationsCount: 6000,
+    });
+
+    const rankingHtml = `
+      <ul class="ranking__list">
+        <li class="list__book">
+          <div class="book__cover"><a href="/books/23581382"><img src="https://m.media-amazon.com/images/I/41YKaxma-AL._SL500_.jpg" /></a></div>
+          <div class="book__detail">
+            <div class="detail__title"><a href="/books/23581382">カフネ</a></div>
+            <ul class="detail__authors"><li><a href="/search?author=a">阿部 暁子</a></li></ul>
+            <dl class="detail__options"><dt class="options__title">登録</dt><dd class="options__item">2212</dd></dl>
+          </div>
+        </li>
+      </ul>
+    `;
+    const rankingItems = parseBookmeterBooksHtml(rankingHtml);
+    expect(rankingItems).toHaveLength(1);
+    expect(rankingItems[0]).toMatchObject({
+      bookId: '23581382',
+      title: 'カフネ',
+      author: '阿部 暁子',
+      registrationsCount: 2212,
+    });
+  });
+
   it('maps Syosetu web fictions cleanly to the 4 unified shelves', () => {
     const base = {
       readingStatus: 'reading',
@@ -233,6 +288,8 @@ describe('BookmeterService', () => {
     expect(search1.items).toHaveLength(2);
     expect(search1.items[0].currentShelf).toBe('read');
     expect(search1.items[1].currentShelf).toBeUndefined();
+    const searchUrl = String(fetchMock.mock.calls.find(([u]) => String(u).includes('/search?'))?.[0] || '');
+    expect(searchUrl).toContain('partial=true');
 
     // Second identical search hits cache
     const callsBefore = fetchMock.mock.calls.length;

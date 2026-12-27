@@ -447,10 +447,16 @@ export class SyosetuClient {
     const { baseUrl, chapterIndex, cachePath, isShortStory, preloadedShortStoryHtml, signal } = options;
 
     if (fs.existsSync(cachePath)) {
-      return {
-        html: fs.readFileSync(cachePath, 'utf-8'),
-        fromCache: true,
-      };
+      try {
+        if (fs.statSync(cachePath).size > 0) {
+          return {
+            html: fs.readFileSync(cachePath, 'utf-8'),
+            fromCache: true,
+          };
+        }
+      } catch {
+        // Fall through to re-fetch if unreadable
+      }
     }
 
     let html: string;
@@ -462,7 +468,9 @@ export class SyosetuClient {
     }
 
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    fs.writeFileSync(cachePath, html, 'utf-8');
+    const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+    fs.writeFileSync(tmpPath, html, 'utf-8');
+    fs.renameSync(tmpPath, cachePath);
 
     return { html, fromCache: false };
   }

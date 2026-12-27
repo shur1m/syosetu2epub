@@ -11,7 +11,7 @@ import {
 } from '../../shared/types';
 import { buildEbook } from './epubBuilder';
 import { createDefaultBuildOptions, LibraryStore, pickDeterministicPalette } from './libraryStore';
-import { getChapterCachePath } from './paths';
+import { getChapterCachePath, isChapterCached } from './paths';
 import { parseSyosetuUrl, sleep, SyosetuClient } from './syosetuClient';
 
 export type ProgressListener = (progress: DownloadTaskProgress) => void;
@@ -274,6 +274,10 @@ export class DownloadManager {
         lastCheckedAt: new Date().toISOString(),
       });
 
+      const lowestCachedIndex = novel.chapters.reduce(
+        (min, ch) => (ch.cached && (min === 0 || ch.index < min) ? ch.index : min),
+        0
+      );
       const highestCachedIndex = novel.chapters.reduce(
         (max, ch) => (ch.cached && ch.index > max ? ch.index : max),
         0
@@ -283,12 +287,13 @@ export class DownloadManager {
       let maxCh = novel.totalRemoteChapters;
 
       if (req.mode === 'all_new') {
-        const uncachedAfter = novel.chapters.filter(
-          (c) => c.index > highestCachedIndex && !c.cached
-        );
-        if (uncachedAfter.length > 0) {
-          minCh = uncachedAfter[0].index;
-          maxCh = uncachedAfter[uncachedAfter.length - 1].index;
+        // Fill any gaps after the first cached chapter as well as all newer chapters,
+        // without re-downloading chapters before a range download or any already-cached files.
+        const startFloor = lowestCachedIndex > 0 ? lowestCachedIndex : 1;
+        const uncached = novel.chapters.filter((c) => c.index >= startFloor && !c.cached);
+        if (uncached.length > 0) {
+          minCh = uncached[0].index;
+          maxCh = uncached[uncached.length - 1].index;
         } else {
           // Already up to date; skip downloading and just rebuild
           minCh = 1;
@@ -372,7 +377,7 @@ export class DownloadManager {
             (c) =>
               c.index >= minChapter &&
               c.index <= maxChapter &&
-              !fs.existsSync(getChapterCachePath(paths, novel.seriesCode, c.index))
+              !isChapterCached(paths, novel.seriesCode, c.index)
           )
         : [];
     let downloadedNow = 0;
@@ -422,14 +427,25 @@ export class DownloadManager {
         }
       };
 
-      await Promise.all(
-        Array.from({ length: Math.min(concurrency, targets.length) }, () => worker())
-      );
+      try {
+        await Promise.all(
+          Array.from({ length: Math.min(concurrency, targets.length) }, () => worker())
+        );
+      } finally {
+        // Persist partial download progress even if cancelled or interrupted mid-way
+        if (downloadedNow > 0) {
+          this.store.patchNovel(novel.seriesCode, {
+            lastDownloadedAt: new Date().toISOString(),
+          });
+        }
+      }
     }
 
-    const refreshed = this.store.patchNovel(novel.seriesCode, {
-      lastDownloadedAt: downloadedNow > 0 ? new Date().toISOString() : novel.lastDownloadedAt,
-    });
+    const refreshed =
+      this.store.getNovel(novel.seriesCode) ||
+      this.store.patchNovel(novel.seriesCode, {
+        lastDownloadedAt: downloadedNow > 0 ? new Date().toISOString() : novel.lastDownloadedAt,
+      });
 
     this.emit({
       taskId,

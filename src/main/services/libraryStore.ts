@@ -13,7 +13,9 @@ import {
   ensureAppDirs,
   getDefaultLibraryDir,
   getNovelCacheDir,
+  migrateLegacyChapterCache,
   resolveAppPaths,
+  sanitizeFilename,
 } from './paths';
 
 const PALETTES: CoverPalette[] = ['indigo', 'vermilion', 'matcha', 'sumi', 'plum', 'ochre'];
@@ -72,7 +74,9 @@ export class LibraryStore {
     this.configPaths = resolveAppPaths(configBaseDir);
     ensureAppDirs(this.configPaths);
     this.settings = this.loadSettingsFromDisk();
-    ensureAppDirs(this.getLibraryPaths());
+    const libPaths = this.getLibraryPaths();
+    ensureAppDirs(libPaths);
+    migrateLegacyChapterCache(libPaths);
     this.loadLibraryFromDisk();
   }
 
@@ -95,7 +99,9 @@ export class LibraryStore {
       ...patch,
     };
     this.saveSettingsToDisk();
-    ensureAppDirs(this.getLibraryPaths());
+    const libPaths = this.getLibraryPaths();
+    ensureAppDirs(libPaths);
+    migrateLegacyChapterCache(libPaths);
     if (patch.libraryDir && patch.libraryDir !== prevDir) {
       this.loadLibraryFromDisk();
     }
@@ -167,7 +173,13 @@ export class LibraryStore {
       for (const file of fs.readdirSync(cacheDir)) {
         const match = /^(\d+)\.html$/.exec(file);
         if (match) {
-          cachedIndices.add(Number(match[1]));
+          try {
+            if (fs.statSync(path.join(cacheDir, file)).size > 0) {
+              cachedIndices.add(Number(match[1]));
+            }
+          } catch {
+            // ignore unreadable file
+          }
         }
       }
     }
@@ -286,6 +298,111 @@ export class LibraryStore {
     return reconciled;
   }
 
+  private removeNovelFiles(existing: NovelRecord, includeCover: boolean): void {
+    const paths = this.getLibraryPaths();
+    const seriesCode = existing.seriesCode;
+
+    // 1. Remove canonical chapter cache directory (<libraryDir>/chapters_cache/<seriesCode>)
+    const cacheDir = getNovelCacheDir(paths, seriesCode);
+    if (fs.existsSync(cacheDir)) {
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
+
+    // 2. Remove any surviving legacy cache directory (<libraryDir>/cache/<seriesCode>)
+    if (seriesCode && seriesCode !== 'Cache_Data' && seriesCode !== 'index-dir') {
+      const legacyCacheDir = path.join(paths.dataDir, 'cache', seriesCode);
+      if (
+        path.resolve(legacyCacheDir).toLowerCase() !== path.resolve(cacheDir).toLowerCase() &&
+        fs.existsSync(legacyCacheDir)
+      ) {
+        try {
+          fs.rmSync(legacyCacheDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // 3. Collect all built EPUB / KEPUB paths (recorded paths + matching files in booksDir)
+    const ebookPaths = new Set<string>();
+    for (const recorded of [existing.epubPath, existing.kepubPath]) {
+      if (recorded) ebookPaths.add(recorded);
+    }
+
+    const baseNames = new Set<string>();
+    for (const rawTitle of [existing.title, existing.customTitle]) {
+      if (!rawTitle || !rawTitle.trim()) continue;
+      baseNames.add(rawTitle.trim());
+      baseNames.add(sanitizeFilename(rawTitle));
+    }
+
+    for (const base of baseNames) {
+      ebookPaths.add(path.join(paths.booksDir, `${base}.epub`));
+      ebookPaths.add(path.join(paths.booksDir, `${base}.kepub.epub`));
+    }
+
+    if (fs.existsSync(paths.booksDir)) {
+      try {
+        for (const entry of fs.readdirSync(paths.booksDir)) {
+          for (const base of baseNames) {
+            if (
+              entry.startsWith(`${base} (`) &&
+              / \(\d+-\d+\)(?:\.kepub)?\.epub$/i.test(entry)
+            ) {
+              ebookPaths.add(path.join(paths.booksDir, entry));
+            }
+          }
+        }
+      } catch {
+        // ignore directory read errors
+      }
+    }
+
+    for (const file of ebookPaths) {
+      if (file && fs.existsSync(file)) {
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // 4. Optionally remove cover image (only when deleting the book from the library)
+    if (includeCover && existing.coverPath && fs.existsSync(existing.coverPath)) {
+      try {
+        fs.unlinkSync(existing.coverPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public clearNovelCache(seriesCode: string): NovelRecord {
+    const existing = this.novels.get(seriesCode);
+    if (!existing) {
+      throw new Error(`Novel "${seriesCode}" not found in library.`);
+    }
+
+    this.removeNovelFiles(existing, false);
+
+    const updated: NovelRecord = {
+      ...existing,
+      cachedChapters: 0,
+      builtChapters: 0,
+      epubPath: undefined,
+      kepubPath: undefined,
+      lastDownloadedAt: undefined,
+      lastBuiltAt: undefined,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const reconciled = this.reconcileCachedCounts(updated);
+    this.novels.set(seriesCode, reconciled);
+    this.persistLibrary();
+    return reconciled;
+  }
+
   public deleteNovel(seriesCode: string, deleteFiles: boolean): void {
     const existing = this.novels.get(seriesCode);
     if (!existing) return;
@@ -294,27 +411,7 @@ export class LibraryStore {
     this.persistLibrary();
 
     if (deleteFiles) {
-      const paths = this.getLibraryPaths();
-      const cacheDir = getNovelCacheDir(paths, seriesCode);
-      if (fs.existsSync(cacheDir)) {
-        fs.rmSync(cacheDir, { recursive: true, force: true });
-      }
-      if (existing.coverPath && fs.existsSync(existing.coverPath)) {
-        try {
-          fs.unlinkSync(existing.coverPath);
-        } catch {
-          // ignore
-        }
-      }
-      for (const file of [existing.epubPath, existing.kepubPath]) {
-        if (file && fs.existsSync(file)) {
-          try {
-            fs.unlinkSync(file);
-          } catch {
-            // ignore
-          }
-        }
-      }
+      this.removeNovelFiles(existing, true);
     }
   }
 

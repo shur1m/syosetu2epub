@@ -4,7 +4,7 @@ import { BookmeterBook, NovelRecord } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
 import { TranslationKey } from '../i18n/translations';
 import { getCoverTheme } from '../utils/coverRenderer';
-import { getBookmeterShelfBadgeClass } from '../utils/shelfMapping';
+import { getBookmeterShelfBadgeClass, hasNewChaptersUpdate } from '../utils/shelfMapping';
 
 interface BookListProps {
   novels: NovelRecord[];
@@ -66,7 +66,9 @@ export const BookList: React.FC<BookListProps> = ({
                   : 'wish'
                 : novel.readingStatus;
             const st = STATUS_META[effectiveStatus];
-            const newCh = Math.max(0, novel.totalRemoteChapters - novel.cachedChapters);
+            const newCh = hasNewChaptersUpdate(novel)
+              ? Math.max(0, novel.totalRemoteChapters - novel.cachedChapters)
+              : 0;
             const isSelected = selectedCode === novel.seriesCode;
 
             return (

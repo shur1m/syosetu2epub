@@ -123,7 +123,7 @@ export function parseBookmeterBooksHtml(html: string): BookmeterSearchItem[] {
   const seen = new Set<string>();
 
   const candidates = $(
-    '.book-list .group__book, li.group__book, .book__detail-wrapper, .bm-book-card, .ranking-list__item, .book'
+    '.book-list .group__book, li.group__book, .list__book, .book__detail-wrapper, .bm-book-card, .ranking-list__item, .book'
   );
 
   const extractFromEl = (el: cheerio.Cheerio<any>) => {
@@ -140,12 +140,19 @@ export function parseBookmeterBooksHtml(html: string): BookmeterSearchItem[] {
       link.text().trim();
     if (!title) return;
 
+    const authorItems = el
+      .find('.detail__authors li')
+      .map((_, li) => $(li).text().trim())
+      .get()
+      .filter(Boolean);
     const author =
-      el
-        .find('.detail__authors a, .detail__authors, .book__author, .author')
-        .first()
-        .text()
-        .trim() || '';
+      authorItems.length > 0
+        ? authorItems.join(', ')
+        : el
+            .find('.detail__authors a, .detail__authors, .book__author, .author')
+            .first()
+            .text()
+            .trim() || '';
 
     const img = el.find('img').first();
     const coverUrl = normalizeCoverUrl(img.attr('src') || img.attr('data-src'));
@@ -154,11 +161,23 @@ export function parseBookmeterBooksHtml(html: string): BookmeterSearchItem[] {
     const pageMatch = /(\d+)/.exec(pageText);
     const pageCount = pageMatch ? Number(pageMatch[1]) : undefined;
 
-    const regText = el.find('.detail__registration-count, .book__registration').first().text();
+    let regText = el.find('.detail__registration-count, .book__registration').first().text();
+    let revText = el.find('.detail__review-count, .book__review').first().text();
+    if (!regText || !revText) {
+      el.find('.detail__options dt').each((_, dt) => {
+        const label = $(dt).text().trim();
+        const val = $(dt).next('dd').text().trim();
+        if (!val) return;
+        if (!regText && label.includes('登録')) {
+          regText = val;
+        } else if (!revText && (label.includes('感想') || label.includes('レビュー'))) {
+          revText = val;
+        }
+      });
+    }
     const regMatch = /(\d[\d,]*)/.exec(regText);
     const registrationsCount = regMatch ? Number(regMatch[1].replace(/,/g, '')) : undefined;
 
-    const revText = el.find('.detail__review-count, .book__review').first().text();
     const revMatch = /(\d[\d,]*)/.exec(revText);
     const reviewsCount = revMatch ? Number(revMatch[1].replace(/,/g, '')) : undefined;
 
@@ -651,9 +670,14 @@ export class BookmeterService {
     }
 
     const cookie = await this.getCookieHeader(explicitCookie);
-    const url = `${BOOKMETER_BASE}/search?keyword=${encodeURIComponent(cleaned)}&page=${Math.max(1, page)}`;
-    const res = await this.fetchImpl(url, {
-      headers: this.buildHeaders(cookie),
+    const safePage = Math.max(1, page);
+    const url = `${BOOKMETER_BASE}/search?keyword=${encodeURIComponent(cleaned)}&partial=true&page=${safePage}`;
+    const headers = {
+      ...this.buildHeaders(cookie),
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    const res = await this.fetchWithRetry(url, {
+      headers,
       redirect: 'follow',
     });
 
@@ -662,7 +686,24 @@ export class BookmeterService {
     }
 
     const html = await res.text();
-    const parsed = parseBookmeterBooksHtml(html);
+    let parsed = parseBookmeterBooksHtml(html);
+
+    // Fallback if Bookmeter returns a lazy-loader shell pointing to a partial endpoint
+    if (parsed.length === 0) {
+      const $ = cheerio.load(html);
+      const lazyPath = $('#js-lazy-loader').attr('data-path');
+      if (lazyPath) {
+        const lazyUrl = new URL(lazyPath, BOOKMETER_BASE);
+        lazyUrl.searchParams.set('page', String(safePage));
+        const lazyRes = await this.fetchWithRetry(lazyUrl.toString(), {
+          headers,
+          redirect: 'follow',
+        });
+        if (lazyRes.ok) {
+          parsed = parseBookmeterBooksHtml(await lazyRes.text());
+        }
+      }
+    }
 
     if (this.searchCache.size > 40) {
       const oldest = this.searchCache.keys().next().value;

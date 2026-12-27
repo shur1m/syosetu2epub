@@ -623,6 +623,12 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
   let imageSeq = 0;
 
   const firstChapterFile = `ch_${targetChapters[0].index}.xhtml`;
+  const resumeChapter =
+    novel.currentChapter > 0
+      ? targetChapters.find((c) => c.index === novel.currentChapter)
+      : undefined;
+  const startChapterFile = resumeChapter ? `ch_${resumeChapter.index}.xhtml` : firstChapterFile;
+  guideItems.push(`<reference type="text" title="本文" href="${startChapterFile}" />`);
   guideItems.push(`<reference type="text" title="本文" href="${firstChapterFile}" />`);
 
   // Structure TOC with optional Arc grouping
@@ -822,7 +828,7 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
         ${hasCover ? '<li><a epub:type="cover" href="cover.xhtml"><span>表紙</span></a></li>' : ''}
         <li><a epub:type="titlepage" href="titlepage.xhtml"><span>扉</span></a></li>
         <li><a epub:type="toc" href="nav.xhtml"><span>目次</span></a></li>
-        <li><a epub:type="bodymatter" href="${firstChapterFile}"><span>本文</span></a></li>
+        <li><a epub:type="bodymatter" href="${startChapterFile}"><span>本文</span></a></li>
       </ol>
     </nav>
   </body>

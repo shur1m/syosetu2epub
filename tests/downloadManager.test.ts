@@ -225,5 +225,82 @@ describe('DownloadManager addNovel progress lifecycle', () => {
     });
     expect(fetchedIndices).toEqual([]);
   });
+
+  it('persists partial progress when a download fails mid-way and resumes only missing chapters on continueDownload(all_new)', async () => {
+    const fetchedIndices: number[] = [];
+    const chapters = Array.from({ length: 6 }, (_, i) => ({
+      index: i + 1,
+      title: `第${i + 1}話`,
+      url: `https://ncode.syosetu.com/n4444dd/${i + 1}/`,
+    }));
+
+    let failOnChapter3 = true;
+    const fakeClient = {
+      setRequestDelay: vi.fn(),
+      fetchNovelToc: vi.fn(async () => ({
+        seriesCode: 'n4444dd',
+        sourceSite: 'ncode' as const,
+        url: 'https://ncode.syosetu.com/n4444dd/',
+        title: '中断テスト小説',
+        author: '作者',
+        synopsis: '',
+        publicationStatus: 'ongoing' as const,
+        isShortStory: false,
+        chapters,
+      })),
+      fetchOrLoadChapterHtml: vi.fn(async ({ chapterIndex, cachePath }) => {
+        if (failOnChapter3 && chapterIndex === 3) {
+          throw new Error('HTTP 429 Too Many Requests');
+        }
+        fetchedIndices.push(chapterIndex);
+        fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+        fs.writeFileSync(
+          cachePath,
+          `<div class="p-novel__text"><p>本文 ${chapterIndex}</p></div>`,
+          'utf-8'
+        );
+        return { html: `<p>本文 ${chapterIndex}</p>`, fromCache: false };
+      }),
+      parseChapterHtml: vi.fn((html: string, title: string) => ({
+        title,
+        prefaceHtml: '',
+        bodyHtml: html,
+        afterwordHtml: '',
+        imageUrls: [],
+      })),
+    };
+
+    const manager = new DownloadManager(store, fakeClient as any);
+    await expect(
+      manager.addNovel({
+        urlOrCode: 'n4444dd',
+        downloadMode: 'all',
+      })
+    ).rejects.toThrow('HTTP 429');
+
+    // Reload store from disk to simulate reopening the app
+    const reopenedStore = new LibraryStore(tmpDir);
+    const afterReopen = reopenedStore.getNovel('n4444dd');
+    expect(afterReopen).not.toBeNull();
+    expect(afterReopen!.cachedChapters).toBeGreaterThan(0);
+    expect(afterReopen!.cachedChapters).toBeLessThan(6);
+    const alreadyCached = new Set(afterReopen!.chapters.filter((c) => c.cached).map((c) => c.index));
+    expect(alreadyCached.has(3)).toBe(false);
+
+    // Resume with all_new -> must fetch chapter 3 and any other missing chapters, NEVER re-fetching already cached ones
+    failOnChapter3 = false;
+    fetchedIndices.length = 0;
+    const reopenedManager = new DownloadManager(reopenedStore, fakeClient as any);
+    const finished = await reopenedManager.continueDownload({
+      seriesCode: 'n4444dd',
+      mode: 'all_new',
+    });
+
+    expect(finished.cachedChapters).toBe(6);
+    expect(fetchedIndices).toContain(3);
+    for (const idx of alreadyCached) {
+      expect(fetchedIndices).not.toContain(idx);
+    }
+  });
 });
 
