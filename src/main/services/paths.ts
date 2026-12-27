@@ -5,6 +5,7 @@ import path from 'path';
 export interface AppPaths {
   dataDir: string;
   libraryDbPath: string;
+  libraryIndexPath: string;
   settingsPath: string;
   cacheRootDir: string;
   coversDir: string;
@@ -29,6 +30,7 @@ export function resolveAppPaths(baseDir?: string): AppPaths {
   return {
     dataDir,
     libraryDbPath: path.join(dataDir, 'library.json'),
+    libraryIndexPath: path.join(dataDir, 'library-index.json'),
     settingsPath: path.join(dataDir, 'settings.json'),
     // Use "chapters_cache" instead of "cache" so it never collides with
     // Electron/Chromium's internal "Cache" directory on case-insensitive
@@ -145,11 +147,122 @@ export function migrateLegacyChapterCache(paths: AppPaths): void {
   }
 }
 
+export async function migrateLegacyChapterCacheAsync(paths: AppPaths): Promise<void> {
+  const legacyCacheRoot = path.join(paths.dataDir, 'cache');
+  if (path.resolve(legacyCacheRoot).toLowerCase() === path.resolve(paths.cacheRootDir).toLowerCase()) {
+    return;
+  }
+
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(legacyCacheRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    // Skip Chromium HTTP cache internals
+    if (entry.name === 'Cache_Data' || entry.name === 'index-dir') continue;
+
+    const srcDir = path.join(legacyCacheRoot, entry.name);
+    let children: fs.Dirent[];
+    try {
+      children = await fs.promises.readdir(srcDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    const htmlFiles = children.filter((c) => c.isFile() && /^\d+\.html$/.test(c.name));
+    const hasImagesDir = children.some((c) => c.isDirectory() && c.name === 'images');
+    if (htmlFiles.length === 0 && !hasImagesDir) continue;
+
+    const dstDir = path.join(paths.cacheRootDir, entry.name);
+    try {
+      await fs.promises.mkdir(dstDir, { recursive: true });
+    } catch {
+      continue;
+    }
+
+    for (const file of htmlFiles) {
+      const srcFile = path.join(srcDir, file.name);
+      const dstFile = path.join(dstDir, file.name);
+      try {
+        const srcStat = await fs.promises.stat(srcFile);
+        if (srcStat.size === 0) continue;
+        let dstValid = false;
+        try {
+          dstValid = (await fs.promises.stat(dstFile)).size > 0;
+        } catch {
+          dstValid = false;
+        }
+        if (!dstValid) {
+          await fs.promises.copyFile(srcFile, dstFile);
+        }
+        await fs.promises.unlink(srcFile);
+      } catch {
+        // ignore individual file errors
+      }
+    }
+
+    if (hasImagesDir) {
+      const srcImgDir = path.join(srcDir, 'images');
+      const dstImgDir = path.join(dstDir, 'images');
+      try {
+        await fs.promises.mkdir(dstImgDir, { recursive: true });
+        for (const img of await fs.promises.readdir(srcImgDir, { withFileTypes: true })) {
+          if (!img.isFile()) continue;
+          const srcImg = path.join(srcImgDir, img.name);
+          const dstImg = path.join(dstImgDir, img.name);
+          try {
+            let dstValid = false;
+            try {
+              dstValid = (await fs.promises.stat(dstImg)).size > 0;
+            } catch {
+              dstValid = false;
+            }
+            if (!dstValid) {
+              await fs.promises.copyFile(srcImg, dstImg);
+            }
+            await fs.promises.unlink(srcImg);
+          } catch {
+            // ignore
+          }
+        }
+        if ((await fs.promises.readdir(srcImgDir)).length === 0) {
+          await fs.promises.rmdir(srcImgDir);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      if ((await fs.promises.readdir(srcDir)).length === 0) {
+        await fs.promises.rmdir(srcDir);
+      }
+    } catch {
+      // ignore
+    }
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
 export function ensureAppDirs(paths: AppPaths): void {
   fs.mkdirSync(paths.dataDir, { recursive: true });
   fs.mkdirSync(paths.cacheRootDir, { recursive: true });
   fs.mkdirSync(paths.coversDir, { recursive: true });
   fs.mkdirSync(paths.booksDir, { recursive: true });
+}
+
+export async function ensureAppDirsAsync(paths: AppPaths): Promise<void> {
+  await Promise.all([
+    fs.promises.mkdir(paths.dataDir, { recursive: true }),
+    fs.promises.mkdir(paths.cacheRootDir, { recursive: true }),
+    fs.promises.mkdir(paths.coversDir, { recursive: true }),
+    fs.promises.mkdir(paths.booksDir, { recursive: true }),
+  ]);
 }
 
 export function getNovelCacheDir(paths: AppPaths, seriesCode: string): string {

@@ -297,6 +297,7 @@ export interface NovelRecord {
   // Files & cover
   coverPath?: string; // Absolute path to cover image file
   coverUrl?: string; // Direct renderer-accessible URL (e.g. syosetu-cover://...)
+  coverUpdatedAt?: number; // Persistent cache-busting timestamp updated when cover changes
   coverPalette: CoverPalette;
   epubPath?: string;
   kepubPath?: string;

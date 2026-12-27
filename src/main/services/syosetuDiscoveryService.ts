@@ -211,7 +211,7 @@ export class SyosetuDiscoveryService {
 
     const data = await this.fetchRawApi(url);
     const totalCount = Number(data[0]?.allcount || 0);
-    const ownedCodes = new Set(this.store.listNovels().map((n) => n.seriesCode.toLowerCase()));
+    const ownedCodes = new Set(this.store.listNovelSummaries().map((n) => n.seriesCode.toLowerCase()));
 
     const items = data
       .slice(1)
@@ -238,7 +238,7 @@ export class SyosetuDiscoveryService {
     const limit = Math.max(6, Math.min(24, req.limit ?? 12));
     const seed = Math.max(0, req.seed ?? 0);
 
-    const library = this.store.listNovels();
+    const library = this.store.listNovelSummaries();
     const ownedCodes = new Set(library.map((n) => n.seriesCode.toLowerCase()));
     const excludedCodes = new Set([
       ...(req.excludeCodes || []).map((c) => c.toLowerCase()),

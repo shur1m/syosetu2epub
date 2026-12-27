@@ -554,18 +554,22 @@ export class KoboService {
           }
         }
 
-        this.store.patchNovel(novel.seriesCode, {
-          koboSync: {
-            filePath: entry.filePath || novel.koboSync?.filePath || '',
-            format,
-            syncedAt: novel.koboSync?.syncedAt || new Date().toISOString(),
-            syncedChapters:
-              novel.koboSync?.syncedChapters || novel.builtChapters || novel.cachedChapters,
-            koboPercentRead: pushedPct,
-            koboReadStatus: pushedStatus,
-            koboDateLastRead: pushedDate,
+        this.store.patchNovel(
+          novel.seriesCode,
+          {
+            koboSync: {
+              filePath: entry.filePath || novel.koboSync?.filePath || '',
+              format,
+              syncedAt: novel.koboSync?.syncedAt || new Date().toISOString(),
+              syncedChapters:
+                novel.koboSync?.syncedChapters || novel.builtChapters || novel.cachedChapters,
+              koboPercentRead: pushedPct,
+              koboReadStatus: pushedStatus,
+              koboDateLastRead: pushedDate,
+            },
           },
-        });
+          { deferPersist: true }
+        );
         continue;
       }
 
@@ -609,24 +613,28 @@ export class KoboService {
         newChapter !== prevChapter ||
         newStatus !== novel.readingStatus;
 
-      this.store.patchNovel(novel.seriesCode, {
-        readingPercent: newPercent,
-        currentChapter: newChapter,
-        readingStatus: newStatus,
-        lastReadAt: entry.dateLastRead || novel.lastReadAt || new Date().toISOString(),
-        koboSync: {
-          filePath: entry.filePath || novel.koboSync?.filePath || '',
-          format: entry.filePath?.endsWith('.kepub.epub')
-            ? 'kepub'
-            : novel.koboSync?.format || 'epub',
-          syncedAt: novel.koboSync?.syncedAt || new Date().toISOString(),
-          syncedChapters:
-            novel.koboSync?.syncedChapters || novel.builtChapters || novel.cachedChapters,
-          koboPercentRead: entry.percentRead,
-          koboReadStatus: entry.readStatus,
-          koboDateLastRead: entry.dateLastRead,
+      this.store.patchNovel(
+        novel.seriesCode,
+        {
+          readingPercent: newPercent,
+          currentChapter: newChapter,
+          readingStatus: newStatus,
+          lastReadAt: entry.dateLastRead || novel.lastReadAt || new Date().toISOString(),
+          koboSync: {
+            filePath: entry.filePath || novel.koboSync?.filePath || '',
+            format: entry.filePath?.endsWith('.kepub.epub')
+              ? 'kepub'
+              : novel.koboSync?.format || 'epub',
+            syncedAt: novel.koboSync?.syncedAt || new Date().toISOString(),
+            syncedChapters:
+              novel.koboSync?.syncedChapters || novel.builtChapters || novel.cachedChapters,
+            koboPercentRead: entry.percentRead,
+            koboReadStatus: entry.readStatus,
+            koboDateLastRead: entry.dateLastRead,
+          },
         },
-      });
+        { deferPersist: true }
+      );
 
       if (progressChanged) {
         updatedNovels.push({
@@ -639,6 +647,8 @@ export class KoboService {
         });
       }
     }
+
+    await this.store.flushPersistAsync();
 
     return {
       updatedNovels,

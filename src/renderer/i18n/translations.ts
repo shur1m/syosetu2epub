@@ -103,6 +103,7 @@ const en = {
   'library.sourceAll': 'All',
   'library.sourceWeb': 'Web Fictions',
   'library.sourceBookmeter': 'Bookmeter',
+  'library.loading': 'Loading library…',
 
   // TopBar
   'topbar.searchPlaceholder': 'Search title, author, code, tag…',
@@ -585,6 +586,7 @@ const ja: Record<TranslationKey, string> = {
   'library.sourceAll': 'すべて',
   'library.sourceWeb': 'Web小説',
   'library.sourceBookmeter': '読書メーター',
+  'library.loading': 'ライブラリを読み込み中…',
 
   // TopBar
   'topbar.searchPlaceholder': 'タイトル・作者・Nコード・タグで検索…',

@@ -13,7 +13,7 @@ import {
 } from '../../shared/types';
 import { getCheerio } from './lazyDeps';
 import { LibraryStore } from './libraryStore';
-import { ensureAppDirs } from './paths';
+import { ensureAppDirs, ensureAppDirsAsync } from './paths';
 import { FetchImpl, sleep } from './syosetuClient';
 
 const BOOKMETER_BASE = 'https://bookmeter.com';
@@ -244,6 +244,11 @@ export class BookmeterService {
   private remoteShelfPusher?: RemoteShelfPusher;
   private pageDelayMs: number;
   private state: BookmeterStoreFile;
+  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
+  private cachedSortedBooks: BookmeterBook[] | null = null;
+  private cachedCounts: Record<BookmeterShelf, number> | null = null;
+  private persistQueue: Promise<void> = Promise.resolve();
   private searchCache = new Map<string, { expiresAt: number; items: BookmeterSearchItem[] }>();
 
   constructor(
@@ -253,6 +258,7 @@ export class BookmeterService {
       cookieProvider?: () => Promise<string>;
       remoteShelfPusher?: RemoteShelfPusher;
       pageDelayMs?: number;
+      deferLoad?: boolean;
     }
   ) {
     this.store = store;
@@ -260,7 +266,23 @@ export class BookmeterService {
     this.cookieProvider = options?.cookieProvider;
     this.remoteShelfPusher = options?.remoteShelfPusher;
     this.pageDelayMs = options?.pageDelayMs ?? 120;
-    this.state = this.loadFromDisk();
+    if (options?.deferLoad) {
+      const settings = this.store.getSettings();
+      this.state = {
+        version: 1,
+        userId: settings.bookmeterUserId || '',
+        isSignedIn: false,
+        books: {},
+      };
+    } else {
+      this.state = this.loadFromDisk();
+      this.loaded = true;
+    }
+  }
+
+  private invalidateDerivedCaches(): void {
+    this.cachedSortedBooks = null;
+    this.cachedCounts = null;
   }
 
   private getDbPath(ensureDir = false): string {
@@ -269,37 +291,103 @@ export class BookmeterService {
     return path.join(paths.dataDir, 'bookmeter.json');
   }
 
-  private loadFromDisk(): BookmeterStoreFile {
+  private createFallbackState(): BookmeterStoreFile {
     const settings = this.store.getSettings();
-    const fallback: BookmeterStoreFile = {
+    return {
       version: 1,
       userId: settings.bookmeterUserId || '',
       isSignedIn: false,
       books: {},
     };
+  }
+
+  private parseStateJson(raw: string): BookmeterStoreFile {
+    const settings = this.store.getSettings();
+    const parsed = JSON.parse(raw) as Partial<BookmeterStoreFile>;
+    return {
+      version: 1,
+      userId: parsed.userId || settings.bookmeterUserId || '',
+      userName: parsed.userName,
+      avatarUrl: parsed.avatarUrl,
+      isSignedIn: Boolean(parsed.isSignedIn),
+      lastSyncedAt: parsed.lastSyncedAt,
+      books: parsed.books && typeof parsed.books === 'object' ? parsed.books : {},
+    };
+  }
+
+  private loadFromDisk(): BookmeterStoreFile {
+    const fallback = this.createFallbackState();
     const dbPath = this.getDbPath(false);
     if (!fs.existsSync(dbPath)) return fallback;
     try {
-      const parsed = JSON.parse(fs.readFileSync(dbPath, 'utf-8')) as Partial<BookmeterStoreFile>;
-      return {
-        version: 1,
-        userId: parsed.userId || settings.bookmeterUserId || '',
-        userName: parsed.userName,
-        avatarUrl: parsed.avatarUrl,
-        isSignedIn: Boolean(parsed.isSignedIn),
-        lastSyncedAt: parsed.lastSyncedAt,
-        books: parsed.books && typeof parsed.books === 'object' ? parsed.books : {},
-      };
+      return this.parseStateJson(fs.readFileSync(dbPath, 'utf-8'));
     } catch {
       return fallback;
     }
   }
 
+  private ensureLoadedSync(): void {
+    if (this.loaded) return;
+    this.state = this.loadFromDisk();
+    this.loaded = true;
+    this.invalidateDerivedCaches();
+  }
+
+  public async initAsync(): Promise<void> {
+    if (this.loaded) return;
+    if (this.loadPromise) return this.loadPromise;
+
+    const run = (async () => {
+      const dbPath = this.getDbPath(false);
+      try {
+        const raw = await fs.promises.readFile(dbPath, 'utf-8');
+        if (!this.loaded) {
+          this.state = this.parseStateJson(raw);
+          this.invalidateDerivedCaches();
+        }
+      } catch {
+        if (!this.loaded) {
+          this.state = this.createFallbackState();
+          this.invalidateDerivedCaches();
+        }
+      }
+      this.loaded = true;
+    })().finally(() => {
+      if (this.loadPromise === run) {
+        this.loadPromise = null;
+      }
+    });
+
+    this.loadPromise = run;
+    return run;
+  }
+
+  public ready(): Promise<void> {
+    return this.initAsync();
+  }
+
   private persist(): void {
+    this.invalidateDerivedCaches();
     const dbPath = this.getDbPath(true);
-    const tmp = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+    const tmp = `${dbPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.state), 'utf-8');
     fs.renameSync(tmp, dbPath);
+  }
+
+  private async persistAsync(): Promise<void> {
+    this.invalidateDerivedCaches();
+    const paths = this.store.getLibraryPaths();
+    await ensureAppDirsAsync(paths);
+    const dbPath = path.join(paths.dataDir, 'bookmeter.json');
+    const serialized = JSON.stringify(this.state);
+
+    const writeTask = this.persistQueue.then(async () => {
+      const tmp = `${dbPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+      await fs.promises.writeFile(tmp, serialized, 'utf-8');
+      await fs.promises.rename(tmp, dbPath);
+    });
+    this.persistQueue = writeTask.catch(() => {});
+    return writeTask;
   }
 
   private async getCookieHeader(explicitCookie?: string): Promise<string> {
@@ -327,16 +415,21 @@ export class BookmeterService {
   }
 
   public getCounts(): Record<BookmeterShelf, number> {
-    const counts: Record<BookmeterShelf, number> = { read: 0, reading: 0, stacked: 0, wish: 0 };
-    for (const book of Object.values(this.state.books)) {
-      if (counts[book.shelf] !== undefined) {
-        counts[book.shelf] += 1;
+    this.ensureLoadedSync();
+    if (!this.cachedCounts) {
+      const counts: Record<BookmeterShelf, number> = { read: 0, reading: 0, stacked: 0, wish: 0 };
+      for (const book of Object.values(this.state.books)) {
+        if (counts[book.shelf] !== undefined) {
+          counts[book.shelf] += 1;
+        }
       }
+      this.cachedCounts = counts;
     }
-    return counts;
+    return { ...this.cachedCounts };
   }
 
   public getStatus(): BookmeterAccountStatus {
+    this.ensureLoadedSync();
     const settings = this.store.getSettings();
     return {
       userId: this.state.userId || settings.bookmeterUserId || '',
@@ -350,11 +443,17 @@ export class BookmeterService {
   }
 
   public listBooks(): BookmeterBook[] {
-    return Object.values(this.state.books).sort((a, b) => {
-      const aDate = a.readDate || a.syncedAt;
-      const bDate = b.readDate || b.syncedAt;
-      return bDate.localeCompare(aDate);
-    });
+    this.ensureLoadedSync();
+    if (!this.cachedSortedBooks) {
+      this.cachedSortedBooks = Object.values(this.state.books).sort((a, b) => {
+        const aDate = a.readDate || a.syncedAt || '';
+        const bDate = b.readDate || b.syncedAt || '';
+        if (bDate > aDate) return 1;
+        if (bDate < aDate) return -1;
+        return 0;
+      });
+    }
+    return this.cachedSortedBooks.slice();
   }
 
   public setSessionAccount(info: {
@@ -363,6 +462,7 @@ export class BookmeterService {
     avatarUrl?: string;
     isSignedIn: boolean;
   }): BookmeterAccountStatus {
+    this.ensureLoadedSync();
     if (info.userId) {
       this.state.userId = info.userId;
       this.store.updateSettings({ bookmeterUserId: info.userId });
@@ -413,6 +513,7 @@ export class BookmeterService {
     userIdInput?: string,
     explicitCookie?: string
   ): Promise<BookmeterSyncResult> {
+    await this.ready();
     const settings = this.store.getSettings();
     const rawUser = userIdInput || this.state.userId || settings.bookmeterUserId;
     if (!rawUser) {
@@ -462,7 +563,7 @@ export class BookmeterService {
     if (settings.bookmeterUserId !== userId) {
       this.store.updateSettings({ bookmeterUserId: userId });
     }
-    this.persist();
+    await this.persistAsync();
 
     const status = this.getStatus();
     return {
@@ -761,6 +862,7 @@ export class BookmeterService {
   }
 
   public async getRecommendations(explicitCookie?: string): Promise<BookmeterRecommendationsResult> {
+    await this.ready();
     const cookie = await this.getCookieHeader(explicitCookie);
     const ownedIds = new Set(Object.keys(this.state.books));
 
@@ -833,6 +935,7 @@ export class BookmeterService {
     review?: string,
     explicitCookie?: string
   ): Promise<BookmeterPushResult> {
+    await this.ready();
     const now = new Date().toISOString();
     const existing = this.state.books[book.bookId];
     const cookie = await this.getCookieHeader(explicitCookie);
@@ -959,7 +1062,7 @@ export class BookmeterService {
     };
 
     this.state.books[book.bookId] = updatedBook;
-    this.persist();
+    await this.persistAsync();
 
     return {
       book: updatedBook,
@@ -970,6 +1073,7 @@ export class BookmeterService {
   }
 
   public removeBook(bookId: string): void {
+    this.ensureLoadedSync();
     if (this.state.books[bookId]) {
       delete this.state.books[bookId];
       this.persist();
@@ -977,6 +1081,7 @@ export class BookmeterService {
   }
 
   public importBooks(books: BookmeterBook[]): { imported: number; updated: number } {
+    this.ensureLoadedSync();
     let imported = 0;
     let updated = 0;
     const now = new Date().toISOString();
