@@ -37,7 +37,7 @@ export function createDefaultSettings(libraryDir?: string): AppSettings {
     defaultIncludeAfterword: true,
     defaultAutoTateChuYoko: true,
     defaultExportFormat: 'kepub',
-    requestDelayMs: 450,
+    requestDelayMs: 100,
     koboSubfolderTemplate: 'Syosetu/{author}',
     koboPreferKepub: true,
     koboCustomMountPath: '',

@@ -91,7 +91,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) =>
                     setDraft({
                       ...draft,
-                      requestDelayMs: Math.max(150, parseInt(e.target.value, 10) || 450),
+                      requestDelayMs: Math.max(0, parseInt(e.target.value, 10) || 0),
                     })
                   }
                 />

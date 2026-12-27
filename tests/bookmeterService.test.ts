@@ -308,6 +308,37 @@ describe('BookmeterService', () => {
     expect(res.requiresSignIn).toBe(true);
   });
 
+  it('delegates shelf registration to remoteShelfPusher when provided instead of guessing POST URLs', async () => {
+    const fetchMock = vi.fn();
+    const pusher = vi.fn(async ({ bookId, shelf, review }) => ({
+      syncedToRemote: true,
+      requiresSignIn: false,
+      message: `Synced ${bookId} to ${shelf} (${review || ''})`,
+    }));
+
+    const service = new BookmeterService(store, {
+      fetchImpl: fetchMock as any,
+      cookieProvider: async () => '_bookmeter_session=live',
+      remoteShelfPusher: pusher,
+    });
+    service.setSessionAccount({ userId: '555', isSignedIn: true });
+
+    const res = await service.setBookShelf(
+      { bookId: '12345', title: '登録テスト本', author: '作者', url: 'https://bookmeter.com/books/12345' },
+      'read',
+      '面白かった'
+    );
+
+    expect(pusher).toHaveBeenCalledWith({
+      bookId: '12345',
+      shelf: 'read',
+      review: '面白かった',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.syncedToRemote).toBe(true);
+    expect(res.requiresSignIn).toBe(false);
+  });
+
   it('fetches ALL read books when Bookmeter clamps page size to 20 and total exceeds 500, retrying transient 503s', async () => {
     const totalRead = 625;
     const serverMaxLimit = 20;

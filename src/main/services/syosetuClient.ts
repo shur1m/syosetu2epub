@@ -119,7 +119,7 @@ export class SyosetuClient {
 
   constructor(options?: { fetchImpl?: FetchImpl; requestDelayMs?: number }) {
     this.fetchImpl = options?.fetchImpl || ((url, init) => fetch(url, init));
-    this.requestDelayMs = options?.requestDelayMs ?? 450;
+    this.requestDelayMs = options?.requestDelayMs ?? 100;
   }
 
   public setRequestDelay(ms: number): void {
@@ -376,21 +376,43 @@ export class SyosetuClient {
     const allChapters: ChapterMeta[] = [...first.chapters];
     let lastArc = allChapters.length > 0 ? allChapters[allChapters.length - 1].arc : undefined;
 
-    for (let p = 2; p <= first.tocPageCount; p++) {
-      if (this.requestDelayMs > 0) {
-        await sleep(Math.min(this.requestDelayMs, 350), signal);
-      }
-      const pageHtml = await this.fetchHtml(`${parsedUrl.baseUrl}/?p=${p}`, signal);
-      const parsedPage = this.parseTocPage(pageHtml, parsedUrl);
-      for (const ch of parsedPage.chapters) {
-        if (!ch.arc && lastArc) {
-          ch.arc = lastArc;
-        } else if (ch.arc) {
-          lastArc = ch.arc;
+    if (first.tocPageCount > 1) {
+      const pageNumbers = Array.from({ length: first.tocPageCount - 1 }, (_, i) => i + 2);
+      const parsedPages = new Map<number, ChapterMeta[]>();
+      const tocConcurrency = 3;
+      let completedPages = 1;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < pageNumbers.length) {
+          if (signal?.aborted) throw new Error('Cancelled');
+          const p = pageNumbers[cursor++];
+          const pageHtml = await this.fetchHtml(`${parsedUrl.baseUrl}/?p=${p}`, signal);
+          const parsedPage = this.parseTocPage(pageHtml, parsedUrl);
+          parsedPages.set(p, parsedPage.chapters);
+          completedPages += 1;
+          onPageProgress?.(completedPages, first.tocPageCount);
+          if (this.requestDelayMs > 0 && cursor < pageNumbers.length) {
+            await sleep(Math.min(this.requestDelayMs, 120), signal);
+          }
         }
-        allChapters.push(ch);
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(tocConcurrency, pageNumbers.length) }, () => worker())
+      );
+
+      for (const p of pageNumbers) {
+        const pageChapters = parsedPages.get(p) || [];
+        for (const ch of pageChapters) {
+          if (!ch.arc && lastArc) {
+            ch.arc = lastArc;
+          } else if (ch.arc) {
+            lastArc = ch.arc;
+          }
+          allChapters.push(ch);
+        }
       }
-      onPageProgress?.(p, first.tocPageCount);
     }
 
     // Ensure unique sorted by 1-based index

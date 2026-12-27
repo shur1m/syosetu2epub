@@ -206,10 +206,21 @@ export function parseBookmeterBooksHtml(html: string): BookmeterSearchItem[] {
   return items;
 }
 
+export type RemoteShelfPusher = (params: {
+  bookId: string;
+  shelf: BookmeterShelf;
+  review?: string;
+}) => Promise<{
+  syncedToRemote: boolean;
+  requiresSignIn?: boolean;
+  message: string;
+}>;
+
 export class BookmeterService {
   private store: LibraryStore;
   private fetchImpl: FetchImpl;
   private cookieProvider?: () => Promise<string>;
+  private remoteShelfPusher?: RemoteShelfPusher;
   private pageDelayMs: number;
   private state: BookmeterStoreFile;
   private searchCache = new Map<string, { expiresAt: number; items: BookmeterSearchItem[] }>();
@@ -219,12 +230,14 @@ export class BookmeterService {
     options?: {
       fetchImpl?: FetchImpl;
       cookieProvider?: () => Promise<string>;
+      remoteShelfPusher?: RemoteShelfPusher;
       pageDelayMs?: number;
     }
   ) {
     this.store = store;
     this.fetchImpl = options?.fetchImpl || ((url, init) => fetch(url, init));
     this.cookieProvider = options?.cookieProvider;
+    this.remoteShelfPusher = options?.remoteShelfPusher;
     this.pageDelayMs = options?.pageDelayMs ?? 120;
     this.state = this.loadFromDisk();
   }
@@ -749,6 +762,22 @@ export class BookmeterService {
 
     // Attempt two-way push to bookmeter.com if signed in with session cookies
     if (cookie && (this.state.isSignedIn || explicitCookie)) {
+      if (this.remoteShelfPusher && !explicitCookie) {
+        try {
+          const pushOutcome = await this.remoteShelfPusher({
+            bookId: book.bookId,
+            shelf,
+            review,
+          });
+          syncedToRemote = pushOutcome.syncedToRemote;
+          requiresSignIn = Boolean(pushOutcome.requiresSignIn);
+          message = pushOutcome.message;
+        } catch (err) {
+          message = `Saved locally (could not sync with Bookmeter: ${
+            err instanceof Error ? err.message : String(err)
+          }).`;
+        }
+      } else {
       try {
         const pageRes = await this.fetchImpl(`${BOOKMETER_BASE}/books/${book.bookId}`, {
           headers: this.buildHeaders(cookie),
@@ -824,6 +853,7 @@ export class BookmeterService {
         }
       } catch (err) {
         message = `Saved locally (could not reach Bookmeter: ${err instanceof Error ? err.message : String(err)}).`;
+      }
       }
     } else {
       requiresSignIn = true;

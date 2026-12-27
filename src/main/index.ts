@@ -141,6 +141,282 @@ async function openBookmeterLoginWindow(): Promise<BookmeterAccountStatus> {
   });
 }
 
+async function pushBookmeterShelfViaBrowser(params: {
+  bookId: string;
+  shelf: BookmeterShelf;
+  review?: string;
+}): Promise<{ syncedToRemote: boolean; requiresSignIn?: boolean; message: string }> {
+  const { bookId, shelf, review } = params;
+  const bookUrl = `https://bookmeter.com/books/${bookId}`;
+
+  return new Promise((resolve) => {
+    let finished = false;
+    const win = new BrowserWindow({
+      show: false,
+      width: 1024,
+      height: 800,
+      webPreferences: {
+        partition: BOOKMETER_PARTITION,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    const done = (result: {
+      syncedToRemote: boolean;
+      requiresSignIn?: boolean;
+      message: string;
+    }) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(hardTimer);
+      if (!win.isDestroyed()) {
+        win.destroy();
+      }
+      resolve(result);
+    };
+
+    const hardTimer = setTimeout(() => {
+      done({
+        syncedToRemote: false,
+        requiresSignIn: false,
+        message: 'Saved locally (Bookmeter page timed out).',
+      });
+    }, 18000);
+
+    win.webContents.once('did-fail-load', (_e, _code, desc) => {
+      done({
+        syncedToRemote: false,
+        requiresSignIn: false,
+        message: `Saved locally (could not load Bookmeter: ${desc}).`,
+      });
+    });
+
+    win.webContents.once('did-finish-load', async () => {
+      try {
+        const currentUrl = win.webContents.getURL();
+        if (currentUrl.includes('/login')) {
+          done({
+            syncedToRemote: false,
+            requiresSignIn: true,
+            message: 'Saved locally (Bookmeter session expired — please sign in again).',
+          });
+          return;
+        }
+
+        const script = `
+          (async () => {
+            const shelf = ${JSON.stringify(shelf)};
+            const reviewText = ${JSON.stringify((review || '').trim())};
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+            // Check signed-in state
+            const hasUserLink = Boolean(document.querySelector('a[href^="/users/"]'));
+            const hasLoginLink = Boolean(document.querySelector('a[href="/login"], a[href*="/login?"]'));
+            if (!hasUserLink && hasLoginLink) {
+              return { status: 'not_signed_in' };
+            }
+
+            // Record non-GET fetch/XHR responses triggered by clicking Bookmeter's own UI
+            const mutations = [];
+            const origFetch = window.fetch;
+            window.fetch = async function(...args) {
+              const method = ((args[1] && args[1].method) || 'GET').toUpperCase();
+              const res = await origFetch.apply(this, args);
+              if (method !== 'GET' && method !== 'HEAD') {
+                mutations.push({ url: res.url, status: res.status, ok: res.ok });
+              }
+              return res;
+            };
+            const origOpen = XMLHttpRequest.prototype.open;
+            const origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+              this.__bmMethod = String(method || 'GET').toUpperCase();
+              this.__bmUrl = String(url || '');
+              return origOpen.call(this, method, url, ...rest);
+            };
+            XMLHttpRequest.prototype.send = function(...args) {
+              if (this.__bmMethod && this.__bmMethod !== 'GET' && this.__bmMethod !== 'HEAD') {
+                this.addEventListener('loadend', () => {
+                  mutations.push({
+                    url: this.__bmUrl,
+                    status: this.status,
+                    ok: this.status >= 200 && this.status < 400,
+                  });
+                });
+              }
+              return origSend.apply(this, args);
+            };
+
+            const matchesShelfLabel = (text, targetShelf) => {
+              const t = text.replace(/\\s+/g, '');
+              if (!t || t.length > 24) return false;
+              if (targetShelf === 'read') return t.includes('読んだ') && !t.includes('読みたい') && !t.includes('感想');
+              if (targetShelf === 'reading') return t.includes('読んでる') || t.includes('読んでいる');
+              if (targetShelf === 'stacked') return t.includes('積読');
+              if (targetShelf === 'wish') return t.includes('読みたい');
+              return false;
+            };
+
+            const findShelfButton = () => {
+              const scopes = [
+                document.querySelector('.action__register, .bm-details-side, .book-actions, .detail__actions, main'),
+                document.body,
+              ].filter(Boolean);
+
+              for (const scope of scopes) {
+                const candidates = Array.from(scope.querySelectorAll('button, a, [role="button"], input[type="submit"]'));
+                const matched = candidates.find((el) => {
+                  const rect = el.getBoundingClientRect();
+                  if (rect.width === 0 && rect.height === 0) return false;
+                  const txt = (el.textContent || el.getAttribute('value') || el.getAttribute('aria-label') || '').trim();
+                  return matchesShelfLabel(txt, shelf);
+                });
+                if (matched) return matched;
+              }
+              return null;
+            };
+
+            // Wait up to 4.5s for React buttons to mount
+            let btn = null;
+            for (let i = 0; i < 30; i++) {
+              btn = findShelfButton();
+              if (btn) break;
+              await wait(150);
+            }
+
+            if (!btn) {
+              return { status: 'button_not_found' };
+            }
+
+            const isAlreadyActive = (el) => {
+              const cls = String(el.className || '');
+              const txt = (el.textContent || '').trim();
+              return (
+                el.getAttribute('aria-pressed') === 'true' ||
+                /\\b(active|selected|is-active|registered|done)\\b/i.test(cls) ||
+                txt.includes('解除') ||
+                txt.includes('登録済')
+              );
+            };
+
+            const wasActive = isAlreadyActive(btn);
+            if (!wasActive) {
+              btn.click();
+              // Wait up to 3.5s for Bookmeter's own request to complete
+              for (let i = 0; i < 24; i++) {
+                await wait(150);
+                if (location.pathname.includes('/login')) {
+                  return { status: 'not_signed_in' };
+                }
+                if (mutations.length > 0) {
+                  await wait(250);
+                  break;
+                }
+                if (isAlreadyActive(btn)) {
+                  break;
+                }
+              }
+            }
+
+            // If shelf is 'read' and user provided a review, try filling the review textarea if present
+            if (shelf === 'read' && reviewText) {
+              let ta = null;
+              for (let i = 0; i < 12; i++) {
+                ta = document.querySelector(
+                  'textarea[name*="content"], textarea[placeholder*="感想"], .modal textarea, form textarea'
+                );
+                if (ta) break;
+                await wait(150);
+              }
+              if (ta) {
+                const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+                if (setter) setter.call(ta, reviewText);
+                else ta.value = reviewText;
+                ta.dispatchEvent(new Event('input', { bubbles: true }));
+                ta.dispatchEvent(new Event('change', { bubbles: true }));
+                const form = ta.closest('form') || ta.parentElement?.parentElement;
+                const submitBtn = form?.querySelector('button[type="submit"], input[type="submit"]') ||
+                  Array.from((form || document).querySelectorAll('button')).find((b) =>
+                    /登録|投稿|保存/.test((b.textContent || '').trim())
+                  );
+                if (submitBtn) {
+                  const prevCount = mutations.length;
+                  submitBtn.click();
+                  for (let i = 0; i < 16; i++) {
+                    await wait(150);
+                    if (mutations.length > prevCount) {
+                      await wait(250);
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+
+            if (location.pathname.includes('/login')) {
+              return { status: 'not_signed_in' };
+            }
+            if (mutations.some((m) => m.status === 401 || m.status === 403)) {
+              return { status: 'not_signed_in' };
+            }
+            if (mutations.some((m) => m.ok) || wasActive || isAlreadyActive(btn)) {
+              return { status: 'ok', mutations };
+            }
+            if (mutations.length > 0) {
+              return { status: 'http_error', code: mutations[mutations.length - 1].status };
+            }
+            return { status: 'no_effect' };
+          })()
+        `;
+
+        const outcome = await win.webContents.executeJavaScript(script, true);
+        if (outcome?.status === 'ok') {
+          done({
+            syncedToRemote: true,
+            requiresSignIn: false,
+            message: 'Synced to your Bookmeter account.',
+          });
+        } else if (outcome?.status === 'not_signed_in') {
+          done({
+            syncedToRemote: false,
+            requiresSignIn: true,
+            message: 'Saved locally (Bookmeter session expired — please sign in again).',
+          });
+        } else {
+          const detail =
+            outcome?.status === 'http_error'
+              ? `HTTP ${outcome.code}`
+              : outcome?.status || 'unknown';
+          done({
+            syncedToRemote: false,
+            requiresSignIn: false,
+            message: `Saved locally (Bookmeter did not confirm update: ${detail}).`,
+          });
+        }
+      } catch (err) {
+        done({
+          syncedToRemote: false,
+          requiresSignIn: false,
+          message: `Saved locally (Bookmeter sync error: ${
+            err instanceof Error ? err.message : String(err)
+          }).`,
+        });
+      }
+    });
+
+    win.loadURL(bookUrl).catch((err) => {
+      done({
+        syncedToRemote: false,
+        requiresSignIn: false,
+        message: `Saved locally (could not open Bookmeter: ${
+          err instanceof Error ? err.message : String(err)
+        }).`,
+      });
+    });
+  });
+}
+
 function startBookmeterAutoSync(): void {
   const runAutoSync = async () => {
     try {
@@ -694,6 +970,7 @@ app.whenReady().then(() => {
   discoveryService = new SyosetuDiscoveryService(store);
   bookmeterService = new BookmeterService(store, {
     cookieProvider: getBookmeterCookieHeader,
+    remoteShelfPusher: pushBookmeterShelfViaBrowser,
   });
 
   downloadManager.onProgress((progress) => {

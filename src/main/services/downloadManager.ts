@@ -376,39 +376,55 @@ export class DownloadManager {
           )
         : [];
     let downloadedNow = 0;
+    let completedCount = 0;
 
-    for (let i = 0; i < targets.length; i++) {
-      if (controller.signal.aborted) {
-        throw new Error('Cancelled');
-      }
-      const ch = targets[i];
-      const cachePath = getChapterCachePath(paths, novel.seriesCode, ch.index);
+    if (targets.length > 0) {
+      const concurrency = novel.isShortStory ? 1 : 4;
+      const perWorkerDelayMs = Math.min(settings.requestDelayMs, 150);
+      let cursor = 0;
 
-      this.emit({
-        taskId,
-        seriesCode: novel.seriesCode,
-        title: displayTitle,
-        phase: 'downloading',
-        current: i + 1,
-        total: targets.length,
-        message: `Downloading ${i + 1}/${targets.length}: ${ch.title}`,
-      });
+      const worker = async () => {
+        while (cursor < targets.length) {
+          if (controller.signal.aborted) {
+            throw new Error('Cancelled');
+          }
+          const idx = cursor++;
+          const ch = targets[idx];
+          const cachePath = getChapterCachePath(paths, novel.seriesCode, ch.index);
 
-      const res = await this.client.fetchOrLoadChapterHtml({
-        baseUrl: novel.url,
-        chapterIndex: ch.index,
-        cachePath,
-        isShortStory: novel.isShortStory,
-        preloadedShortStoryHtml,
-        signal: controller.signal,
-      });
+          const res = await this.client.fetchOrLoadChapterHtml({
+            baseUrl: novel.url,
+            chapterIndex: ch.index,
+            cachePath,
+            isShortStory: novel.isShortStory,
+            preloadedShortStoryHtml,
+            signal: controller.signal,
+          });
 
-      if (!res.fromCache) {
-        downloadedNow += 1;
-        if (i < targets.length - 1 && settings.requestDelayMs > 0) {
-          await sleep(settings.requestDelayMs, controller.signal);
+          if (!res.fromCache) {
+            downloadedNow += 1;
+          }
+          completedCount += 1;
+
+          this.emit({
+            taskId,
+            seriesCode: novel.seriesCode,
+            title: displayTitle,
+            phase: 'downloading',
+            current: completedCount,
+            total: targets.length,
+            message: `Downloading ${completedCount}/${targets.length}: ${ch.title}`,
+          });
+
+          if (!res.fromCache && cursor < targets.length && perWorkerDelayMs > 0) {
+            await sleep(perWorkerDelayMs, controller.signal);
+          }
         }
-      }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, targets.length) }, () => worker())
+      );
     }
 
     const refreshed = this.store.patchNovel(novel.seriesCode, {
