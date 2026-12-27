@@ -1423,7 +1423,7 @@ export const App: React.FC = () => {
                   </div>
 
                   {isSharedShelfFilter && (
-                    <div className="segmented" role="group" aria-label="Source filter">
+                    <div className="source-tabs" role="group" aria-label="Source filter">
                       <button
                         type="button"
                         id="source-filter-all"

@@ -141,42 +141,42 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
   return (
     <aside className="sidebar" aria-label={t('nav.section.library')}>
       <div className={`sidebar-drag-header ${isMac ? 'is-mac' : ''}`}>
-        <div className="brand-mark" aria-hidden="true">
-          書
-        </div>
-        <div>
-          <div className="brand-title">Syosetu2EPUB</div>
-          <div className="brand-sub">{t('app.subtitle')}</div>
-        </div>
+        <button
+          type="button"
+          className="brand-logo-btn"
+          onClick={() => onSelectFilter('all')}
+          title="Syosetu2EPUB"
+          aria-label="Syosetu2EPUB"
+        >
+          <svg
+            className="brand-logo-svg"
+            viewBox="0 0 1024 1024"
+            width="30"
+            height="30"
+            aria-hidden="true"
+          >
+            <path
+              d="M 640.59 100.00 C 722.19 100.00, 763.00 100.00, 799.79 112.14 C 842.87 127.82, 896.18 181.13, 911.86 224.21 C 924.00 261.00, 924.00 301.81, 924.00 383.41 L 924.00 640.59 C 924.00 722.19, 924.00 763.00, 911.86 799.79 C 896.18 842.87, 842.87 896.18, 799.79 911.86 C 763.00 924.00, 722.19 924.00, 640.59 924.00 L 383.41 924.00 C 301.81 924.00, 261.00 924.00, 224.21 911.86 C 181.13 896.18, 127.82 842.87, 112.14 799.79 C 100.00 763.00, 100.00 722.19, 100.00 640.59 L 100.00 383.41 C 100.00 301.81, 100.00 261.00, 112.14 224.21 C 127.82 181.13, 181.13 127.82, 224.21 112.14 C 261.00 100.00, 301.81 100.00, 383.41 100.00 Z"
+              fill="var(--accent-indigo)"
+            />
+            <text
+              x="509"
+              y="514"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill="var(--on-primary)"
+              fontFamily="var(--font-serif)"
+              fontSize="475"
+              fontWeight="600"
+            >
+              書
+            </text>
+          </svg>
+        </button>
       </div>
 
       <div className="sidebar-scroll">
         <div>
-          <div className="nav-section-label">{t('nav.section.discover')}</div>
-          <div className="nav-list">
-            <button
-              type="button"
-              id="nav-recommendations"
-              className={`nav-item ${activeFilter === 'recommendations' ? 'active' : ''}`}
-              onClick={() => onSelectFilter('recommendations')}
-            >
-              <Sparkles size={16} />
-              <span>{t('nav.recommendations')}</span>
-            </button>
-            <button
-              type="button"
-              id="nav-discover"
-              className={`nav-item ${activeFilter === 'discover' ? 'active' : ''}`}
-              onClick={() => onSelectFilter('discover')}
-            >
-              <Search size={16} />
-              <span>{t('nav.discover')}</span>
-            </button>
-          </div>
-        </div>
-
-        <div>
-          <div className="nav-section-label">{t('nav.section.library')}</div>
           <div className="nav-list">
             <button
               type="button"
@@ -184,7 +184,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
               className={`nav-item ${activeFilter === 'all' ? 'active' : ''}`}
               onClick={() => onSelectFilter('all')}
             >
-              <Library size={16} />
+              <Library size={15} />
               <span>{t('nav.all')}</span>
               <span className="nav-count">{counts.all}</span>
             </button>
@@ -195,7 +195,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
               className={`nav-item ${activeFilter === 'reading' ? 'active' : ''}`}
               onClick={() => onSelectFilter('reading')}
             >
-              <BookOpen size={16} />
+              <BookOpen size={15} />
               <span>{t('nav.reading')}</span>
               <span className="nav-count">{counts.reading}</span>
             </button>
@@ -206,7 +206,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
               className={`nav-item ${activeFilter === 'completed' ? 'active' : ''}`}
               onClick={() => onSelectFilter('completed')}
             >
-              <CheckCircle2 size={16} />
+              <CheckCircle2 size={15} />
               <span>{t('nav.completed')}</span>
               <span className="nav-count">{counts.completed}</span>
             </button>
@@ -217,7 +217,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
               className={`nav-item ${activeFilter === 'stacked' ? 'active' : ''}`}
               onClick={() => onSelectFilter('stacked')}
             >
-              <Layers size={16} />
+              <Layers size={15} />
               <span>{t('nav.stacked')}</span>
               <span className="nav-count">{counts.stacked}</span>
             </button>
@@ -228,7 +228,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
               className={`nav-item ${activeFilter === 'wish' ? 'active' : ''}`}
               onClick={() => onSelectFilter('wish')}
             >
-              <Heart size={16} />
+              <Heart size={15} />
               <span>{t('nav.wish')}</span>
               <span className="nav-count">{counts.wish}</span>
             </button>
@@ -239,7 +239,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
               className={`nav-item ${activeFilter === 'on_hold' ? 'active' : ''}`}
               onClick={() => onSelectFilter('on_hold')}
             >
-              <PauseCircle size={16} />
+              <PauseCircle size={15} />
               <span>{t('nav.onHold')}</span>
               <span className="nav-count">{counts.on_hold}</span>
             </button>
@@ -251,28 +251,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
           <div className="nav-list">
             <button
               type="button"
-              id="nav-activity"
-              className={`nav-item ${activeFilter === 'activity' ? 'active' : ''}`}
-              onClick={() => onSelectFilter('activity')}
-            >
-              {activeActivityCount > 0 ? (
-                <Loader2 size={16} className="spin" style={{ color: 'var(--accent-indigo)' }} />
-              ) : (
-                <Activity size={16} />
-              )}
-              <span>{t('nav.activity')}</span>
-              <span className={`nav-count ${activeActivityCount > 0 ? 'active-progress' : ''}`}>
-                {activeActivityCount}
-              </span>
-            </button>
-
-            <button
-              type="button"
               id="nav-updates"
               className={`nav-item ${activeFilter === 'updates' ? 'active' : ''}`}
               onClick={() => onSelectFilter('updates')}
             >
-              <DownloadCloud size={16} />
+              <DownloadCloud size={15} />
               <span>{t('nav.updates')}</span>
               <span className={`nav-count ${counts.updates > 0 ? 'alert' : ''}`}>
                 {counts.updates}
@@ -285,9 +268,50 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
               className={`nav-item ${activeFilter === 'on_kobo' ? 'active' : ''}`}
               onClick={() => onSelectFilter('on_kobo')}
             >
-              <BookMarked size={16} />
+              <BookMarked size={15} />
               <span>{t('nav.onKobo')}</span>
               <span className="nav-count">{counts.on_kobo}</span>
+            </button>
+
+            <button
+              type="button"
+              id="nav-activity"
+              className={`nav-item ${activeFilter === 'activity' ? 'active' : ''}`}
+              onClick={() => onSelectFilter('activity')}
+            >
+              {activeActivityCount > 0 ? (
+                <Loader2 size={15} className="spin" style={{ color: 'var(--accent-indigo)' }} />
+              ) : (
+                <Activity size={15} />
+              )}
+              <span>{t('nav.activity')}</span>
+              {activeActivityCount > 0 && (
+                <span className="nav-count active-progress">{activeActivityCount}</span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div className="nav-section-label">{t('nav.section.discover')}</div>
+          <div className="nav-list">
+            <button
+              type="button"
+              id="nav-discover"
+              className={`nav-item ${activeFilter === 'discover' ? 'active' : ''}`}
+              onClick={() => onSelectFilter('discover')}
+            >
+              <Search size={15} />
+              <span>{t('nav.discover')}</span>
+            </button>
+            <button
+              type="button"
+              id="nav-recommendations"
+              className={`nav-item ${activeFilter === 'recommendations' ? 'active' : ''}`}
+              onClick={() => onSelectFilter('recommendations')}
+            >
+              <Sparkles size={15} />
+              <span>{t('nav.recommendations')}</span>
             </button>
           </div>
         </div>
@@ -305,7 +329,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
                     className={`nav-item ${activeFilter === key ? 'active' : ''}`}
                     onClick={() => onSelectFilter(key)}
                   >
-                    <FolderHeart size={15} />
+                    <FolderHeart size={14} />
                     <span
                       style={{
                         overflow: 'hidden',
@@ -325,118 +349,98 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
       </div>
 
       <div className="sidebar-footer">
-        {/* Bookmeter Widget */}
-        <div className={`kobo-card ${bmConnected ? 'connected' : ''}`}>
-          <div className="kobo-card-header">
-            <span className={`status-dot ${bmConnected ? 'online' : ''}`} />
-            <BookMarked
-              size={14}
-              style={{ color: bmConnected ? 'var(--accent-matcha)' : 'var(--ink-muted)' }}
-            />
-            <span className="kobo-card-title">{t('bm.title')}</span>
-            {bmConnected && (
-              <span
-                className={`badge ${
-                  bookmeterStatus?.isSignedIn ? 'badge-soft-matcha' : 'badge-soft-indigo'
-                }`}
-                style={{ marginLeft: 'auto', fontSize: 9.5, padding: '1px 5px' }}
-              >
-                {bookmeterStatus?.isSignedIn ? t('bm.signedIn') : t('bm.publicOnly')}
-              </span>
-            )}
-          </div>
-          <div className="kobo-card-meta">
-            {bmConnected
-              ? t('bm.booksSynced', { count: bookmeterBooks.length })
-              : t('bm.connectHint')}
-          </div>
-          <div className="kobo-card-actions">
-            {bmConnected && (
-              <button
-                type="button"
-                id="btn-sidebar-sync-bm"
-                className="btn btn-xs btn-primary"
-                style={{ flex: 1 }}
-                disabled={isSyncingBookmeter}
-                onClick={onQuickSyncBookmeter}
-              >
-                <RefreshCw size={11} className={isSyncingBookmeter ? 'spin' : ''} />
-                {isSyncingBookmeter ? t('bm.syncing') : t('bm.syncNow')}
-              </button>
-            )}
-            <button
-              type="button"
-              id="btn-open-bookmeter"
-              className="btn btn-xs"
-              style={bmConnected ? undefined : { flex: 1 }}
-              onClick={onOpenBookmeter}
-            >
-              {bmConnected ? t('bm.manage') : t('bm.connect')}
-            </button>
-          </div>
-        </div>
-
-        {/* Kobo Widget */}
-        <div className={`kobo-card ${primaryKobo ? 'connected' : ''}`}>
-          <div className="kobo-card-header">
+        {/* Compact Kobo status row */}
+        <div className="sidebar-status-row">
+          <button
+            type="button"
+            id="btn-open-kobo"
+            className="sidebar-status-main"
+            onClick={onOpenKobo}
+            title={
+              primaryKobo
+                ? freeAmt
+                  ? `${primaryKobo.name} — ${t('kobo.freeSpace', { amount: freeAmt })}`
+                  : primaryKobo.name
+                : t('kobo.connectHint')
+            }
+          >
             <span className={`status-dot ${primaryKobo ? 'online' : ''}`} />
-            <Tablet size={15} style={{ color: primaryKobo ? 'var(--accent-matcha)' : 'var(--ink-muted)' }} />
-            <span className="kobo-card-title">
+            <Tablet size={13} className="sidebar-status-icon" />
+            <span className="sidebar-status-label">
               {primaryKobo ? primaryKobo.name : t('kobo.noneConnected')}
             </span>
-          </div>
-          <div className="kobo-card-meta">
-            {primaryKobo
-              ? freeAmt
-                ? t('kobo.freeSpace', { amount: freeAmt })
-                : primaryKobo.mountPath
-              : t('kobo.connectHint')}
-          </div>
-          {primaryKobo && primaryKobo.hasDatabase && (
-            <button
-              type="button"
-              id="btn-sidebar-sync-kobo"
-              className="btn btn-xs btn-primary"
-              style={{ width: '100%', marginBottom: 6 }}
-              disabled={isSyncingKobo}
-              onClick={() => onQuickSyncKoboProgress(primaryKobo.mountPath)}
-            >
-              <RefreshCw size={12} className={isSyncingKobo ? 'spin' : ''} />
-              {isSyncingKobo ? t('kobo.syncing') : t('kobo.syncProgress')}
-            </button>
-          )}
-          <div className="kobo-card-actions">
-            <button
-              type="button"
-              id="btn-open-kobo"
-              className="btn btn-xs"
-              style={{ flex: 1 }}
-              onClick={onOpenKobo}
-            >
-              {primaryKobo ? t('kobo.manage') : t('kobo.setup')}
-            </button>
-            {primaryKobo && (
+          </button>
+          {primaryKobo && (
+            <div className="sidebar-status-actions">
+              {primaryKobo.hasDatabase && (
+                <button
+                  type="button"
+                  id="btn-sidebar-sync-kobo"
+                  className="sidebar-mini-btn"
+                  disabled={isSyncingKobo}
+                  title={isSyncingKobo ? t('kobo.syncing') : t('kobo.syncProgress')}
+                  aria-label={t('kobo.syncProgress')}
+                  onClick={() => onQuickSyncKoboProgress(primaryKobo.mountPath)}
+                >
+                  <RefreshCw size={12} className={isSyncingKobo ? 'spin' : ''} />
+                </button>
+              )}
               <button
                 type="button"
                 id="btn-sidebar-eject"
-                className="btn btn-xs btn-danger"
+                className="sidebar-mini-btn danger"
                 title={t('koboModal.safeEject')}
+                aria-label={t('kobo.eject')}
                 onClick={() => onQuickEjectKobo(primaryKobo.mountPath)}
               >
-                <ArrowUpFromLine size={13} />
-                {t('kobo.eject')}
+                <ArrowUpFromLine size={12} />
               </button>
-            )}
-          </div>
+            </div>
+          )}
+        </div>
+
+        {/* Compact Bookmeter status row */}
+        <div className="sidebar-status-row">
+          <button
+            type="button"
+            id="btn-open-bookmeter"
+            className="sidebar-status-main"
+            onClick={onOpenBookmeter}
+            title={
+              bmConnected
+                ? t('bm.booksSynced', { count: bookmeterBooks.length })
+                : t('bm.connectHint')
+            }
+          >
+            <span className={`status-dot ${bmConnected ? 'online' : ''}`} />
+            <BookMarked size={13} className="sidebar-status-icon" />
+            <span className="sidebar-status-label">{t('bm.title')}</span>
+            {bmConnected && <span className="sidebar-status-meta">{bookmeterBooks.length}</span>}
+          </button>
+          {bmConnected && (
+            <div className="sidebar-status-actions">
+              <button
+                type="button"
+                id="btn-sidebar-sync-bm"
+                className="sidebar-mini-btn"
+                disabled={isSyncingBookmeter}
+                title={isSyncingBookmeter ? t('bm.syncing') : t('bm.syncNow')}
+                aria-label={t('bm.syncNow')}
+                onClick={onQuickSyncBookmeter}
+              >
+                <RefreshCw size={12} className={isSyncingBookmeter ? 'spin' : ''} />
+              </button>
+            </div>
+          )}
         </div>
 
         <button
           type="button"
           id="btn-open-settings"
-          className="nav-item"
+          className="nav-item sidebar-settings-btn"
           onClick={onOpenSettings}
         >
-          <Settings size={16} />
+          <Settings size={14} />
           <span>{t('nav.settings')}</span>
         </button>
       </div>
