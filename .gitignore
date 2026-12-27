@@ -1,3 +1,9 @@
 books/
 novels.json
 .DS_Store
+node_modules/
+dist/
+release/
+*.log
+.vite/
+coverage/
