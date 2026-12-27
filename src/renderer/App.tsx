@@ -179,12 +179,16 @@ export const App: React.FC = () => {
     })();
 
     const unsubProgress = api.onDownloadProgress((prog) => {
+      const key = prog.taskId || prog.seriesCode;
       setActiveDownloads((prev) => {
         const next = { ...prev };
         if (prog.phase === 'done' || prog.phase === 'error' || prog.phase === 'cancelled') {
-          delete next[prog.seriesCode];
+          delete next[key];
+          if (prog.seriesCode && next[prog.seriesCode]) {
+            delete next[prog.seriesCode];
+          }
         } else {
-          next[prog.seriesCode] = prog;
+          next[key] = prog;
         }
         return next;
       });
@@ -830,7 +834,9 @@ export const App: React.FC = () => {
                     novel={selectedNovel}
                     coverUrl={coverMap[selectedNovel.seriesCode]}
                     koboDevices={koboDevices}
-                    isDownloading={Boolean(activeDownloads[selectedNovel.seriesCode])}
+                    isDownloading={Object.values(activeDownloads).some(
+                      (dl) => dl.seriesCode === selectedNovel.seriesCode
+                    )}
                     onClose={() => setSelectedCode(null)}
                     onUpdateMeta={async (code, patch) => {
                       await api.updateNovelMeta(code, patch);

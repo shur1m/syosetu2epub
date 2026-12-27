@@ -210,6 +210,7 @@ export class BookmeterService {
   private store: LibraryStore;
   private fetchImpl: FetchImpl;
   private cookieProvider?: () => Promise<string>;
+  private pageDelayMs: number;
   private state: BookmeterStoreFile;
   private searchCache = new Map<string, { expiresAt: number; items: BookmeterSearchItem[] }>();
 
@@ -218,11 +219,13 @@ export class BookmeterService {
     options?: {
       fetchImpl?: FetchImpl;
       cookieProvider?: () => Promise<string>;
+      pageDelayMs?: number;
     }
   ) {
     this.store = store;
     this.fetchImpl = options?.fetchImpl || ((url, init) => fetch(url, init));
     this.cookieProvider = options?.cookieProvider;
+    this.pageDelayMs = options?.pageDelayMs ?? 120;
     this.state = this.loadFromDisk();
   }
 
@@ -435,6 +438,37 @@ export class BookmeterService {
     };
   }
 
+  private async fetchWithRetry(
+    url: string,
+    init: RequestInit,
+    maxAttempts = 3
+  ): Promise<Response> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await this.fetchImpl(url, init);
+        const retryable =
+          res.status === 429 ||
+          res.status === 500 ||
+          res.status === 502 ||
+          res.status === 503 ||
+          res.status === 504;
+        if (!retryable || attempt === maxAttempts) {
+          return res;
+        }
+      } catch (err) {
+        lastError = err;
+        if (attempt === maxAttempts) {
+          throw err;
+        }
+      }
+      if (this.pageDelayMs > 0) {
+        await sleep(Math.max(400, this.pageDelayMs * 4) * attempt);
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Bookmeter request failed');
+  }
+
   private async fetchSingleShelf(
     userId: string,
     shelf: BookmeterShelf,
@@ -446,11 +480,15 @@ export class BookmeterService {
 
     // 1. Try Bookmeter's paginated JSON shelf endpoint first
     let jsonWorked = false;
-    const limit = 100;
-    for (let offset = 0; offset < 500; offset += limit) {
-      const url = `${BOOKMETER_BASE}/users/${userId}/books/${shelf}.json?offset=${offset}&limit=${limit}`;
+    const requestedLimit = 100;
+    const maxJsonPages = 2000;
+    let offset = 0;
+    let prevSignature = '';
+
+    for (let pageIndex = 0; pageIndex < maxJsonPages; pageIndex++) {
+      const url = `${BOOKMETER_BASE}/users/${userId}/books/${shelf}.json?offset=${offset}&limit=${requestedLimit}`;
       try {
-        const res = await this.fetchImpl(url, {
+        const res = await this.fetchWithRetry(url, {
           headers: this.buildHeaders(cookie, 'application/json, text/plain, */*'),
           redirect: 'follow',
         });
@@ -460,6 +498,25 @@ export class BookmeterService {
 
         const data = await res.json();
         jsonWorked = true;
+
+        const rawList: any[] = Array.isArray(data)
+          ? data
+          : Array.isArray((data as any)?.resources)
+          ? (data as any).resources
+          : [];
+        if (rawList.length === 0) break;
+
+        const signature = rawList
+          .map(
+            (item) =>
+              `${item?.id ?? item?.book?.id ?? item?.book_id ?? ''}@${
+                item?.created_at ?? item?.read_at ?? ''
+              }`
+          )
+          .join(',');
+        if (signature && signature === prevSignature) break;
+        prevSignature = signature;
+
         const parsed = parseBookmeterShelfJson(data, shelf, syncedAt);
         for (const book of parsed) {
           if (!seen.has(book.bookId)) {
@@ -467,7 +524,30 @@ export class BookmeterService {
             collected.push(book);
           }
         }
-        if (parsed.length < limit) break;
+
+        // Advance by the actual number of records returned (Bookmeter may clamp `limit`, e.g. to 20 or 50)
+        offset += rawList.length;
+
+        const meta =
+          data && typeof data === 'object' && !Array.isArray(data)
+            ? (data as any).metadata
+            : undefined;
+        const totalCount =
+          typeof meta?.count === 'number' && Number.isFinite(meta.count)
+            ? meta.count
+            : undefined;
+        const serverLimit =
+          typeof meta?.limit === 'number' && meta.limit > 0 ? meta.limit : undefined;
+
+        if (totalCount !== undefined) {
+          if (offset >= totalCount) break;
+        } else if (serverLimit !== undefined && rawList.length < serverLimit) {
+          break;
+        }
+
+        if (this.pageDelayMs > 0) {
+          await sleep(this.pageDelayMs);
+        }
       } catch {
         break;
       }
@@ -477,11 +557,13 @@ export class BookmeterService {
       return collected;
     }
 
-    // 2. Fallback to HTML shelf pagination
-    for (let page = 1; page <= 5; page++) {
+    // 2. Fallback to HTML shelf pagination (no arbitrary 5-page cap)
+    const maxHtmlPages = 500;
+    let prevHtmlSignature = '';
+    for (let page = 1; page <= maxHtmlPages; page++) {
       const url = `${BOOKMETER_BASE}/users/${userId}/books/${shelf}?page=${page}`;
       try {
-        const res = await this.fetchImpl(url, {
+        const res = await this.fetchWithRetry(url, {
           headers: this.buildHeaders(cookie),
           redirect: 'follow',
         });
@@ -490,11 +572,13 @@ export class BookmeterService {
         const parsed = parseBookmeterBooksHtml(html);
         if (parsed.length === 0) break;
 
-        let newCount = 0;
+        const signature = parsed.map((b) => b.bookId).join(',');
+        if (signature === prevHtmlSignature) break;
+        prevHtmlSignature = signature;
+
         for (const item of parsed) {
           if (!seen.has(item.bookId)) {
             seen.add(item.bookId);
-            newCount += 1;
             collected.push({
               ...item,
               shelf,
@@ -503,7 +587,23 @@ export class BookmeterService {
             });
           }
         }
-        if (newCount === 0 || parsed.length < 15) break;
+
+        const $ = cheerio.load(html);
+        const nextPagePattern = new RegExp(`[?&]page=${page + 1}(?:&|$)`);
+        const hasNextLink =
+          $('a[rel="next"], .pagination__item--next a, .bm-pagination__link--next').length > 0 ||
+          $('a[href*="page="]').filter((_, el) => nextPagePattern.test($(el).attr('href') || ''))
+            .length > 0;
+        const hasAnyPagination =
+          $('nav.pagination, .pagination, .bm-pagination, .pagination__item').length > 0 ||
+          $('a[href*="page="]').length > 0;
+
+        if (hasAnyPagination && !hasNextLink) break;
+        if (!hasAnyPagination && page === 1) break;
+
+        if (this.pageDelayMs > 0) {
+          await sleep(this.pageDelayMs);
+        }
       } catch {
         break;
       }

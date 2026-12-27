@@ -281,4 +281,86 @@ describe('BookmeterService', () => {
     expect(postedBodies[0].url).toBe('https://bookmeter.com/books/999/read');
     expect(postedBodies[0].body).toContain('authenticity_token=csrf-secret-xyz');
   });
+
+  it('fetches ALL read books when Bookmeter clamps page size to 20 and total exceeds 500, retrying transient 503s', async () => {
+    const totalRead = 625;
+    const serverMaxLimit = 20;
+    let transient503Injected = false;
+
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === 'https://bookmeter.com/users/777') {
+        return createMockResponse('<html><title>多読家の読書メーター</title></html>');
+      }
+      if (url.includes('/books/read.json')) {
+        const parsedUrl = new URL(url);
+        const offset = Number(parsedUrl.searchParams.get('offset') || 0);
+        if (offset === 200 && !transient503Injected) {
+          transient503Injected = true;
+          return createMockResponse('Service Unavailable', { status: 503, contentType: 'text/plain' });
+        }
+        const sliceLen = Math.max(0, Math.min(serverMaxLimit, totalRead - offset));
+        const resources = Array.from({ length: sliceLen }, (_, idx) => {
+          const id = 10000 + offset + idx;
+          return {
+            id: 90000 + offset + idx,
+            book: { id, title: `読んだ本 ${offset + idx + 1}`, author: { name: '著者' }, page: 200 },
+          };
+        });
+        return createMockResponse({
+          resources,
+          metadata: { offset, limit: serverMaxLimit, count: totalRead },
+        });
+      }
+      return createMockResponse({ resources: [], metadata: { offset: 0, limit: 20, count: 0 } });
+    });
+
+    const service = new BookmeterService(store, {
+      fetchImpl: fetchMock as any,
+      pageDelayMs: 0,
+    });
+    const result = await service.syncShelves('777');
+    expect(result.counts.read).toBe(totalRead);
+    expect(result.totalSynced).toBe(totalRead);
+    expect(transient503Injected).toBe(true);
+  });
+
+  it('paginates HTML shelf fallback beyond 5 pages when next-page links exist', async () => {
+    const totalPages = 7;
+    const perPage = 10;
+
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === 'https://bookmeter.com/users/888') {
+        return createMockResponse('<html><title>HTML読者の読書メーター</title></html>');
+      }
+      if (url.includes('.json')) {
+        return createMockResponse('Not Found', { status: 404, contentType: 'text/plain' });
+      }
+      if (url.includes('/books/read?page=')) {
+        const page = Number(new URL(url).searchParams.get('page') || 1);
+        const itemsHtml = Array.from({ length: perPage }, (_, idx) => {
+          const id = page * 100 + idx;
+          return `
+            <li class="group__book">
+              <div class="detail__title"><a href="/books/${id}">HTML本 ${id}</a></div>
+              <div class="detail__authors">著者</div>
+            </li>
+          `;
+        }).join('');
+        const nextLink =
+          page < totalPages
+            ? `<nav class="pagination"><a rel="next" href="/users/888/books/read?page=${page + 1}">次へ</a></nav>`
+            : `<nav class="pagination"><a href="/users/888/books/read?page=${page - 1}">前へ</a></nav>`;
+        return createMockResponse(`<ul class="book-list">${itemsHtml}</ul>${nextLink}`);
+      }
+      return createMockResponse('<ul class="book-list"></ul>');
+    });
+
+    const service = new BookmeterService(store, {
+      fetchImpl: fetchMock as any,
+      pageDelayMs: 0,
+    });
+    const result = await service.syncShelves('888');
+    expect(result.counts.read).toBe(totalPages * perPage);
+  });
 });
+

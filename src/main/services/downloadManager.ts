@@ -12,7 +12,7 @@ import {
 import { buildEbook } from './epubBuilder';
 import { createDefaultBuildOptions, LibraryStore, pickDeterministicPalette } from './libraryStore';
 import { getChapterCachePath } from './paths';
-import { sleep, SyosetuClient } from './syosetuClient';
+import { parseSyosetuUrl, sleep, SyosetuClient } from './syosetuClient';
 
 export type ProgressListener = (progress: DownloadTaskProgress) => void;
 
@@ -80,36 +80,51 @@ export class DownloadManager {
     const taskId = `add-${Date.now()}`;
     const controller = new AbortController();
 
-    this.emit({
-      taskId,
-      seriesCode: req.urlOrCode,
-      title: req.urlOrCode,
-      phase: 'fetching_toc',
-      current: 0,
-      total: 1,
-      message: 'Fetching novel table of contents…',
-    });
+    let resolvedSeriesCode = req.urlOrCode;
+    try {
+      resolvedSeriesCode = parseSyosetuUrl(req.urlOrCode, req.sourceSiteHint).seriesCode;
+    } catch {
+      // Keep raw input; fetchNovelToc will throw a descriptive validation error inside try/catch
+    }
+    let resolvedTitle = req.urlOrCode;
 
-    const toc = await this.client.fetchNovelToc(
-      req.urlOrCode,
-      req.sourceSiteHint,
-      controller.signal,
-      (page, totalPages) => {
-        this.emit({
-          taskId,
-          seriesCode: req.urlOrCode,
-          title: req.urlOrCode,
-          phase: 'fetching_toc',
-          current: page,
-          total: totalPages,
-          message: `Fetching table of contents (page ${page}/${totalPages})…`,
-        });
-      }
-    );
-
-    this.activeControllers.set(toc.seriesCode, controller);
+    this.activeControllers.set(resolvedSeriesCode, controller);
 
     try {
+      this.emit({
+        taskId,
+        seriesCode: resolvedSeriesCode,
+        title: resolvedTitle,
+        phase: 'fetching_toc',
+        current: 0,
+        total: 1,
+        message: 'Fetching novel table of contents…',
+      });
+
+      const toc = await this.client.fetchNovelToc(
+        req.urlOrCode,
+        req.sourceSiteHint,
+        controller.signal,
+        (page, totalPages) => {
+          this.emit({
+            taskId,
+            seriesCode: resolvedSeriesCode,
+            title: resolvedTitle,
+            phase: 'fetching_toc',
+            current: page,
+            total: totalPages,
+            message: `Fetching table of contents (page ${page}/${totalPages})…`,
+          });
+        }
+      );
+
+      if (toc.seriesCode !== resolvedSeriesCode) {
+        this.activeControllers.delete(resolvedSeriesCode);
+        resolvedSeriesCode = toc.seriesCode;
+        this.activeControllers.set(resolvedSeriesCode, controller);
+      }
+      resolvedTitle = toc.title;
+
       const existing = this.store.getNovel(toc.seriesCode);
       const now = new Date().toISOString();
       const buildOptions = {
@@ -194,8 +209,8 @@ export class DownloadManager {
       const msg = err instanceof Error ? err.message : String(err);
       this.emit({
         taskId,
-        seriesCode: toc.seriesCode,
-        title: toc.title,
+        seriesCode: resolvedSeriesCode,
+        title: resolvedTitle,
         phase: msg === 'Cancelled' ? 'cancelled' : 'error',
         current: 0,
         total: 1,
@@ -204,7 +219,7 @@ export class DownloadManager {
       });
       throw err;
     } finally {
-      this.activeControllers.delete(toc.seriesCode);
+      this.activeControllers.delete(resolvedSeriesCode);
     }
   }
 
