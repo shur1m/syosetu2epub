@@ -64,6 +64,87 @@ export interface BookmeterRecommendationsResult {
   items: BookmeterSearchItem[];
 }
 
+export type BookRecommendationCategory =
+  | 'mix'
+  | 'for_you'
+  | 'awards'
+  | 'bestsellers'
+  | 'trending_wish'
+  | 'bunko'
+  | 'light_novel'
+  | 'mystery_sf';
+
+export type BookRecommendationSourceId =
+  | 'bookmeter_author'
+  | 'bookmeter_ranking'
+  | 'bookmeter_wish'
+  | 'hontai'
+  | 'naoki'
+  | 'akutagawa'
+  | 'tohan'
+  | 'wiki_mystery'
+  | 'wiki_sf'
+  | 'wiki_ranobe'
+  | 'wiki_literary';
+
+export interface BookRecommendationItem {
+  id: string;
+  bookId?: string;
+  isbn?: string;
+  title: string;
+  author: string;
+  publisher?: string;
+  coverUrl?: string;
+  pageCount?: number;
+  url: string;
+  registrationsCount?: number;
+  reviewsCount?: number;
+  currentShelf?: BookmeterShelf;
+  sourceId: BookRecommendationSourceId;
+  sourceLabel: string;
+  awardBadge?: string;
+  reason?: string;
+  year?: string;
+  synopsis?: string;
+}
+
+export interface BookRecommendationRequest {
+  category?: BookRecommendationCategory;
+  page?: number;
+  limit?: number;
+  seed?: number;
+  excludeIds?: string[];
+  dismissedIds?: string[];
+}
+
+export interface BookRecommendationFeedResult {
+  category: BookRecommendationCategory;
+  page: number;
+  hasMore: boolean;
+  basedOnAuthors: string[];
+  activeSources: string[];
+  items: BookRecommendationItem[];
+}
+
+export type SyosetuRecommendationMode =
+  | 'mix'
+  | 'for_you'
+  | 'completed_gems'
+  | 'rising'
+  | 'same_author'
+  | 'long_reads'
+  | 'short_stories';
+
+export interface SyosetuRecommendationRequest {
+  site?: 'ncode' | 'novel18';
+  mode?: SyosetuRecommendationMode;
+  page?: number;
+  limit?: number;
+  seed?: number;
+  excludeCodes?: string[];
+  dismissedCodes?: string[];
+}
+
 export interface BookmeterSyncResult {
   status: BookmeterAccountStatus;
   totalSynced: number;
@@ -133,6 +214,8 @@ export interface DiscoverNovelItem {
   monthlyPoints?: number;
   lastUpdatedAt: string;
   alreadyInLibrary: boolean;
+  reason?: string;
+  reasonKind?: 'tag' | 'genre' | 'author' | 'completed_gem' | 'rising' | 'long' | 'short' | 'popular';
 }
 
 export interface DiscoverSearchResult {
@@ -145,6 +228,10 @@ export interface DiscoverSearchResult {
 export interface PersonalizedRecommendationResult {
   basedOnTags: string[];
   basedOnGenres: number[];
+  basedOnAuthors?: string[];
+  mode?: SyosetuRecommendationMode;
+  page?: number;
+  hasMore?: boolean;
   items: DiscoverNovelItem[];
 }
 
@@ -399,8 +486,14 @@ export interface DesktopAPI {
   // Discovery & Recommendations (Syosetu Official API)
   discoverSearch: (query: DiscoverQuery) => Promise<DiscoverSearchResult>;
   getPersonalizedRecommendations: (
-    site?: 'ncode' | 'novel18'
+    reqOrSite?: 'ncode' | 'novel18' | SyosetuRecommendationRequest
   ) => Promise<PersonalizedRecommendationResult>;
+
+  // Multi-source Japanese Normal Book Recommendations
+  getBookRecommendations: (
+    req?: BookRecommendationRequest
+  ) => Promise<BookRecommendationFeedResult>;
+  resolveBookmeterBook: (title: string, author?: string) => Promise<BookmeterSearchItem | null>;
 
   // Bookmeter (読書メーター) — separate from web fictions
   getBookmeterStatus: () => Promise<BookmeterAccountStatus>;

@@ -53,20 +53,31 @@ export const AddNovelModal: React.FC<AddNovelModalProps> = ({
     e.preventDefault();
     if (!urlOrCode.trim()) return;
     setError(null);
+    const req: AddNovelRequest = {
+      urlOrCode: urlOrCode.trim(),
+      sourceSiteHint: siteHint,
+      downloadMode,
+      firstN: downloadMode === 'first_n' ? firstN : undefined,
+      minChapter: downloadMode === 'range' ? minChapter : undefined,
+      maxChapter: downloadMode === 'range' ? maxChapter : undefined,
+      buildOptions: {
+        writingDirection,
+        preferredFormat,
+      },
+    };
+
+    if (downloadMode !== 'metadata_only') {
+      // Run download in the background so the user can monitor it in the Activity tab
+      void onAdd(req).catch(() => {
+        // Error is reported via toast and the Activity tab
+      });
+      onClose();
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      await onAdd({
-        urlOrCode: urlOrCode.trim(),
-        sourceSiteHint: siteHint,
-        downloadMode,
-        firstN: downloadMode === 'first_n' ? firstN : undefined,
-        minChapter: downloadMode === 'range' ? minChapter : undefined,
-        maxChapter: downloadMode === 'range' ? maxChapter : undefined,
-        buildOptions: {
-          writingDirection,
-          preferredFormat,
-        },
-      });
+      await onAdd(req);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

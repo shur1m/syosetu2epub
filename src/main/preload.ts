@@ -5,6 +5,7 @@ import {
   BookmeterBook,
   BookmeterSearchItem,
   BookmeterShelf,
+  BookRecommendationRequest,
   ContinueDownloadRequest,
   CoverPalette,
   DesktopAPI,
@@ -13,6 +14,7 @@ import {
   ExportFormat,
   KoboDevice,
   NovelRecord,
+  SyosetuRecommendationRequest,
 } from '../shared/types';
 
 const api: DesktopAPI = {
@@ -65,8 +67,13 @@ const api: DesktopAPI = {
 
   // Discovery & Recommendations
   discoverSearch: (query: DiscoverQuery) => ipcRenderer.invoke('discover:search', query),
-  getPersonalizedRecommendations: (site?: 'ncode' | 'novel18') =>
-    ipcRenderer.invoke('discover:recommendations', site),
+  getPersonalizedRecommendations: (
+    reqOrSite?: 'ncode' | 'novel18' | SyosetuRecommendationRequest
+  ) => ipcRenderer.invoke('discover:recommendations', reqOrSite),
+  getBookRecommendations: (req?: BookRecommendationRequest) =>
+    ipcRenderer.invoke('books:recommendations', req),
+  resolveBookmeterBook: (title: string, author?: string) =>
+    ipcRenderer.invoke('books:resolveBookmeter', title, author),
 
   // Bookmeter
   getBookmeterStatus: () => ipcRenderer.invoke('bookmeter:status'),

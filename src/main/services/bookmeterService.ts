@@ -141,7 +141,7 @@ export function parseBookmeterBooksHtml(html: string): BookmeterSearchItem[] {
     if (!title) return;
 
     const authorItems = el
-      .find('.detail__authors li')
+      .find('.detail__author li, .detail__authors li')
       .map((_, li) => $(li).text().trim())
       .get()
       .filter(Boolean);
@@ -149,7 +149,7 @@ export function parseBookmeterBooksHtml(html: string): BookmeterSearchItem[] {
       authorItems.length > 0
         ? authorItems.join(', ')
         : el
-            .find('.detail__authors a, .detail__authors, .book__author, .author')
+            .find('.detail__author a, .detail__author, .detail__authors a, .detail__authors, .book__author, .author')
             .first()
             .text()
             .trim() || '';
@@ -719,6 +719,44 @@ export class BookmeterService {
         currentShelf: this.state.books[item.bookId]?.shelf,
       })),
     };
+  }
+
+  public async fetchRankingPage(
+    rankingPath: string,
+    explicitCookie?: string
+  ): Promise<BookmeterSearchItem[]> {
+    const normalizedPath = rankingPath.startsWith('/') ? rankingPath : `/${rankingPath}`;
+    const cacheKey = `ranking::${normalizedPath}`;
+    const cached = this.searchCache.get(cacheKey);
+    const now = Date.now();
+    if (cached && cached.expiresAt > now) {
+      return cached.items.map((item) => ({
+        ...item,
+        currentShelf: this.state.books[item.bookId]?.shelf,
+      }));
+    }
+
+    const cookie = await this.getCookieHeader(explicitCookie);
+    const res = await this.fetchWithRetry(`${BOOKMETER_BASE}${normalizedPath}`, {
+      headers: this.buildHeaders(cookie),
+      redirect: 'follow',
+    });
+    if (!res.ok) {
+      throw new Error(`Bookmeter ranking ${normalizedPath} returned HTTP ${res.status}`);
+    }
+    const html = await res.text();
+    const parsed = parseBookmeterBooksHtml(html);
+
+    if (this.searchCache.size > 60) {
+      const oldest = this.searchCache.keys().next().value;
+      if (oldest) this.searchCache.delete(oldest);
+    }
+    this.searchCache.set(cacheKey, { expiresAt: now + SEARCH_CACHE_TTL_MS * 3, items: parsed });
+
+    return parsed.map((item) => ({
+      ...item,
+      currentShelf: this.state.books[item.bookId]?.shelf,
+    }));
   }
 
   public async getRecommendations(explicitCookie?: string): Promise<BookmeterRecommendationsResult> {

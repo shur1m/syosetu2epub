@@ -1,9 +1,12 @@
 import {
   DiscoverNovelItem,
+  DiscoverOrder,
   DiscoverQuery,
   DiscoverSearchResult,
   PersonalizedRecommendationResult,
   PublicationStatus,
+  SyosetuRecommendationMode,
+  SyosetuRecommendationRequest,
 } from '../../shared/types';
 import { LibraryStore } from './libraryStore';
 import { FetchImpl } from './syosetuClient';
@@ -224,21 +227,43 @@ export class SyosetuDiscoveryService {
   }
 
   public async getPersonalizedRecommendations(
-    site: 'ncode' | 'novel18' = 'ncode'
+    reqOrSite: 'ncode' | 'novel18' | SyosetuRecommendationRequest = 'ncode'
   ): Promise<PersonalizedRecommendationResult> {
-    const targetSite: 'ncode' | 'novel18' = site === 'novel18' ? 'novel18' : 'ncode';
+    const req: SyosetuRecommendationRequest =
+      typeof reqOrSite === 'string' ? { site: reqOrSite } : reqOrSite || {};
+
+    const targetSite: 'ncode' | 'novel18' = req.site === 'novel18' ? 'novel18' : 'ncode';
+    const mode: SyosetuRecommendationMode = req.mode || 'mix';
+    const page = Math.max(1, req.page ?? 1);
+    const limit = Math.max(6, Math.min(24, req.limit ?? 12));
+    const seed = Math.max(0, req.seed ?? 0);
+
     const library = this.store.listNovels();
     const ownedCodes = new Set(library.map((n) => n.seriesCode.toLowerCase()));
+    const excludedCodes = new Set([
+      ...(req.excludeCodes || []).map((c) => c.toLowerCase()),
+      ...(req.dismissedCodes || []).map((c) => c.toLowerCase()),
+    ]);
 
     // Prefer novels matching the requested site when inferring taste; fall back to full library if none
     const siteLibrary = library.filter((n) => n.sourceSite === targetSite);
     const tasteSource = siteLibrary.length > 0 ? siteLibrary : library;
 
-    // Score tags and inferred genres from user's favorite / active / completed books
+    // Score tags, inferred genres, and authors from user's favorite / active / completed books
     const tagWeights = new Map<string, number>();
     const genreWeights = new Map<number, number>();
+    const authorWeights = new Map<string, number>();
 
-    const ignoredGenericTags = new Set(['完結', '書籍化', 'R15', 'R18', '残酷な描写あり']);
+    const ignoredGenericTags = new Set([
+      '完結',
+      '書籍化',
+      'R15',
+      'R18',
+      '残酷な描写あり',
+      '残酷な描写',
+      'ボーイズラブ',
+      'ガールズラブ',
+    ]);
 
     for (const novel of tasteSource) {
       if (novel.readingStatus === 'dropped') continue;
@@ -246,6 +271,11 @@ export class SyosetuDiscoveryService {
       if (novel.rating && novel.rating >= 4) weight += novel.rating - 2;
       if (novel.readingStatus === 'completed') weight += 2;
       if (novel.readingStatus === 'reading') weight += 1.5;
+
+      const author = (novel.author || '').trim();
+      if (author && author !== '不明') {
+        authorWeights.set(author, (authorWeights.get(author) || 0) + weight);
+      }
 
       for (const tag of novel.tags) {
         const cleaned = tag.trim();
@@ -261,54 +291,308 @@ export class SyosetuDiscoveryService {
       }
     }
 
-    const basedOnTags = Array.from(tagWeights.entries())
+    const allTags = Array.from(tagWeights.entries())
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
+      .slice(0, 12)
       .map(([tag]) => tag);
 
-    const basedOnGenres =
+    const allGenres =
       targetSite === 'ncode'
         ? Array.from(genreWeights.entries())
             .sort((a, b) => b[1] - a[1])
-            .slice(0, 2)
+            .slice(0, 4)
             .map(([g]) => g)
         : [];
 
-    // Query API tailored to user taste (or popular monthly picks if library is fresh)
-    let candidates: DiscoverNovelItem[] = [];
-    if (basedOnGenres.length > 0 || basedOnTags.length > 0) {
-      const useTagQuery = targetSite === 'novel18' || basedOnGenres.length === 0;
-      const res = await this.search({
-        site: targetSite,
-        genres: targetSite === 'ncode' && basedOnGenres.length > 0 ? basedOnGenres : undefined,
-        word: useTagQuery && basedOnTags.length > 0 ? basedOnTags[0] : undefined,
-        tagsOnly: useTagQuery && basedOnTags.length > 0,
-        order: 'monthlypoint',
-        limit: 20,
-      });
-      candidates = res.items.filter((item) => !ownedCodes.has(item.seriesCode));
+    const allAuthors = Array.from(authorWeights.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([a]) => a);
+
+    const basedOnTags = allTags.slice(0, 3);
+    const basedOnGenres = allGenres.slice(0, 2);
+    const basedOnAuthors = allAuthors.slice(0, 3);
+
+    // Deterministic rotation helpers so each seed/page explores fresh pockets of Syosetu
+    const pickTag = (offset: number): string | undefined =>
+      allTags.length > 0 ? allTags[(seed + page - 1 + offset) % allTags.length] : undefined;
+    const pickGenres = (offset: number): number[] | undefined => {
+      if (targetSite !== 'ncode' || allGenres.length === 0) return undefined;
+      const g1 = allGenres[(seed + offset) % allGenres.length];
+      if (allGenres.length === 1) return [g1];
+      const g2 = allGenres[(seed + offset + 1) % allGenres.length];
+      return g1 === g2 ? [g1] : [g1, g2];
+    };
+    const pickAuthor = (offset: number): string | undefined =>
+      allAuthors.length > 0 ? allAuthors[(seed + page - 1 + offset) % allAuthors.length] : undefined;
+
+    const apiPage = page + (seed % 3);
+    const sortCycleForYou: DiscoverOrder[] = ['monthlypoint', 'hyoka', 'favnovelcnt', 'quarterpoint'];
+    const sortCycleGems: DiscoverOrder[] = ['hyoka', 'reviewcnt', 'yearlypoint', 'favnovelcnt'];
+    const sortCycleRising: DiscoverOrder[] = ['dailypoint', 'weeklypoint', 'monthlypoint'];
+
+    const runBucket = async (
+      query: DiscoverQuery,
+      reason: string,
+      reasonKind: NonNullable<DiscoverNovelItem['reasonKind']>,
+      filterFn?: (item: DiscoverNovelItem) => boolean
+    ): Promise<DiscoverNovelItem[]> => {
+      try {
+        const res = await this.search({ ...query, site: targetSite });
+        return res.items
+          .filter((item) => !ownedCodes.has(item.seriesCode) && !excludedCodes.has(item.seriesCode))
+          .filter((item) => (filterFn ? filterFn(item) : true))
+          .map((item) => ({ ...item, reason, reasonKind }));
+      } catch {
+        return [];
+      }
+    };
+
+    const bucketPromises: Array<Promise<DiscoverNovelItem[]>> = [];
+
+    if (mode === 'for_you') {
+      const tag1 = pickTag(0);
+      const tag2 = pickTag(2);
+      const genres = pickGenres(0);
+      const order1 = sortCycleForYou[seed % sortCycleForYou.length];
+      const order2 = sortCycleForYou[(seed + 1) % sortCycleForYou.length];
+
+      if (tag1) {
+        bucketPromises.push(
+          runBucket(
+            { word: tag1, tagsOnly: true, order: order1, page: apiPage, limit: 16 },
+            `好みのタグ「${tag1}」に一致`,
+            'tag'
+          )
+        );
+      }
+      if (genres && genres.length > 0) {
+        bucketPromises.push(
+          runBucket(
+            { genres, order: order2, page: apiPage, limit: 16 },
+            'よく読むジャンルのおすすめ',
+            'genre'
+          )
+        );
+      }
+      if (tag2 && tag2 !== tag1) {
+        bucketPromises.push(
+          runBucket(
+            { word: tag2, tagsOnly: true, order: 'hyoka', page: page, limit: 14 },
+            `好みのタグ「${tag2}」の高評価作`,
+            'tag'
+          )
+        );
+      }
+    } else if (mode === 'completed_gems') {
+      const genres = pickGenres(0);
+      const order1 = sortCycleGems[seed % sortCycleGems.length];
+      const order2 = sortCycleGems[(seed + 2) % sortCycleGems.length];
+      bucketPromises.push(
+        runBucket(
+          {
+            genres,
+            novelType: 'er',
+            order: order1,
+            page: apiPage,
+            limit: 18,
+          },
+          '完結済みの高評価名作',
+          'completed_gem'
+        )
+      );
+      bucketPromises.push(
+        runBucket(
+          {
+            novelType: 'er',
+            order: order2,
+            page: apiPage,
+            limit: 14,
+          },
+          '一気読みできる完結作',
+          'completed_gem'
+        )
+      );
+    } else if (mode === 'rising') {
+      const genres = pickGenres(0);
+      const order1 = sortCycleRising[seed % sortCycleRising.length];
+      const order2 = sortCycleRising[(seed + 1) % sortCycleRising.length];
+      if (genres && genres.length > 0) {
+        bucketPromises.push(
+          runBucket(
+            { genres, order: order1, page: apiPage, limit: 16 },
+            '好みのジャンルで急上昇中',
+            'rising'
+          )
+        );
+      }
+      bucketPromises.push(
+        runBucket(
+          { order: order2, page: apiPage, limit: 18 },
+          '今トレンドの注目作',
+          'rising'
+        )
+      );
+    } else if (mode === 'same_author') {
+      const authorsToQuery = allAuthors.slice(0, 4);
+      for (const author of authorsToQuery) {
+        bucketPromises.push(
+          runBucket(
+            { word: author, order: 'hyoka', page, limit: 12 },
+            `「${author}」先生の別作品`,
+            'author',
+            (item) => item.author.includes(author) || author.includes(item.author)
+          )
+        );
+      }
+    } else if (mode === 'long_reads') {
+      const genres = pickGenres(0);
+      const order = sortCycleGems[seed % sortCycleGems.length];
+      bucketPromises.push(
+        runBucket(
+          { genres, minLength: 300000, order, page: apiPage, limit: 18 },
+          'じっくり読める30万字以上の長編',
+          'long'
+        )
+      );
+      bucketPromises.push(
+        runBucket(
+          { minLength: 500000, order: 'favnovelcnt', page: apiPage, limit: 14 },
+          '読み応え抜群の大作',
+          'long'
+        )
+      );
+    } else if (mode === 'short_stories') {
+      const genres = pickGenres(0);
+      const order = sortCycleForYou[seed % sortCycleForYou.length];
+      bucketPromises.push(
+        runBucket(
+          { genres, novelType: 't', order, page: apiPage, limit: 18 },
+          'サクッと読める人気短編',
+          'short'
+        )
+      );
+      bucketPromises.push(
+        runBucket(
+          { novelType: 't', order: 'hyoka', page: apiPage, limit: 14 },
+          '高評価の短編作品',
+          'short'
+        )
+      );
+    } else {
+      // 'mix' — balanced blend of taste, completed gems, rising, and same-author
+      const tag1 = pickTag(0);
+      const genres = pickGenres(0);
+      const author1 = pickAuthor(0);
+      const tasteOrder = sortCycleForYou[seed % sortCycleForYou.length];
+      const gemOrder = sortCycleGems[seed % sortCycleGems.length];
+      const risingOrder = sortCycleRising[seed % sortCycleRising.length];
+
+      if (genres && genres.length > 0) {
+        bucketPromises.push(
+          runBucket(
+            { genres, order: tasteOrder, page: apiPage, limit: 14 },
+            'よく読むジャンルのおすすめ',
+            'genre'
+          )
+        );
+      } else if (tag1) {
+        bucketPromises.push(
+          runBucket(
+            { word: tag1, tagsOnly: true, order: tasteOrder, page: apiPage, limit: 14 },
+            `好みのタグ「${tag1}」に一致`,
+            'tag'
+          )
+        );
+      }
+
+      if (tag1 && genres && genres.length > 0) {
+        bucketPromises.push(
+          runBucket(
+            { word: tag1, tagsOnly: true, order: 'hyoka', page: apiPage, limit: 10 },
+            `好みのタグ「${tag1}」に一致`,
+            'tag'
+          )
+        );
+      }
+
+      bucketPromises.push(
+        runBucket(
+          { genres, novelType: 'er', order: gemOrder, page: apiPage, limit: 10 },
+          '完結済みの高評価作',
+          'completed_gem'
+        )
+      );
+
+      bucketPromises.push(
+        runBucket(
+          { order: risingOrder, page: apiPage, limit: 10 },
+          '今週の注目トレンド',
+          'rising'
+        )
+      );
+
+      if (author1 && page === 1) {
+        bucketPromises.push(
+          runBucket(
+            { word: author1, order: 'hyoka', page: 1, limit: 8 },
+            `「${author1}」先生の別作品`,
+            'author',
+            (item) => item.author.includes(author1) || author1.includes(item.author)
+          )
+        );
+      }
     }
 
-    // Fallback to top weekly rankings if tailored query had too few unread items
-    if (candidates.length < 6) {
-      const fallback = await this.search({
-        site: targetSite,
-        order: 'weeklypoint',
-        limit: 16,
-      });
-      const existing = new Set(candidates.map((c) => c.seriesCode));
-      for (const item of fallback.items) {
-        if (!ownedCodes.has(item.seriesCode) && !existing.has(item.seriesCode)) {
-          candidates.push(item);
-          existing.add(item.seriesCode);
+    const buckets = await Promise.all(bucketPromises);
+
+    // Interleave across buckets for diversity
+    const candidates: DiscoverNovelItem[] = [];
+    const seen = new Set<string>();
+    const maxLen = buckets.reduce((max, b) => Math.max(max, b.length), 0);
+
+    for (let i = 0; i < maxLen; i++) {
+      for (const bucket of buckets) {
+        if (i < bucket.length) {
+          const item = bucket[i];
+          if (!seen.has(item.seriesCode)) {
+            seen.add(item.seriesCode);
+            candidates.push(item);
+          }
         }
       }
     }
 
+    // Fallback to top weekly rankings if tailored queries had too few unread items
+    if (candidates.length < limit) {
+      const fallback = await runBucket(
+        {
+          order: seed % 2 === 0 ? 'weeklypoint' : 'monthlypoint',
+          page: apiPage,
+          limit: 20,
+        },
+        'なろう人気ランキング',
+        'popular'
+      );
+      for (const item of fallback) {
+        if (!seen.has(item.seriesCode)) {
+          seen.add(item.seriesCode);
+          candidates.push(item);
+        }
+      }
+    }
+
+    const items = candidates.slice(0, limit);
+    const hasMore = items.length >= Math.min(6, limit) && apiPage < 40;
+
     return {
       basedOnTags,
       basedOnGenres,
-      items: candidates.slice(0, 12),
+      basedOnAuthors,
+      mode,
+      page,
+      hasMore,
+      items,
     };
   }
 }

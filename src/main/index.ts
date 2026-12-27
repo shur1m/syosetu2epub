@@ -8,14 +8,17 @@ import {
   BookmeterBook,
   BookmeterSearchItem,
   BookmeterShelf,
+  BookRecommendationRequest,
   ContinueDownloadRequest,
   CoverPalette,
   DiscoverQuery,
   ExportFormat,
   KoboDevice,
   NovelRecord,
+  SyosetuRecommendationRequest,
 } from '../shared/types';
 import { BookmeterService } from './services/bookmeterService';
+import { BookRecommendationService } from './services/bookRecommendationService';
 import { CoverService } from './services/coverService';
 import { DownloadManager } from './services/downloadManager';
 import { buildEbook } from './services/epubBuilder';
@@ -33,6 +36,7 @@ let downloadManager: DownloadManager;
 let koboService: KoboService;
 let discoveryService: SyosetuDiscoveryService;
 let bookmeterService: BookmeterService;
+let bookRecommendationService: BookRecommendationService;
 let koboPollTimer: NodeJS.Timeout | null = null;
 let bookmeterSyncTimer: NodeJS.Timeout | null = null;
 let lastKoboSignature = '';
@@ -46,6 +50,12 @@ function notifyLibraryChanged(): void {
 function notifyBookmeterChanged(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('event:bookmeterChanged');
+  }
+}
+
+function sendDownloadProgress(progress: import('../shared/types').DownloadTaskProgress): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('event:downloadProgress', progress);
   }
 }
 
@@ -704,20 +714,66 @@ function registerIpcHandlers(): void {
       const novel = store.getNovel(seriesCode);
       if (!novel) throw new Error(`Novel "${seriesCode}" not found.`);
       const fmt = format || novel.buildOptions.preferredFormat;
-      const result = await buildEbook({
-        novel,
-        paths: store.getLibraryPaths(),
-        format: fmt,
-        options: customRange ? { minChapter: customRange.minChapter, maxChapter: customRange.maxChapter } : undefined,
-        downloadMissingImages: true,
+      const displayTitle = novel.customTitle || novel.title;
+      const taskId = `rebuild-${seriesCode}-${Date.now()}`;
+      sendDownloadProgress({
+        taskId,
+        seriesCode,
+        title: displayTitle,
+        phase: 'building',
+        current: 0,
+        total: Math.max(1, novel.cachedChapters),
+        message: `Rebuilding ${fmt.toUpperCase()}…`,
       });
-      const updated = store.patchNovel(seriesCode, {
-        builtChapters: customRange ? novel.builtChapters : result.chapterCount,
-        lastBuiltAt: new Date().toISOString(),
-        ...(fmt === 'kepub' ? { kepubPath: result.outputPath } : { epubPath: result.outputPath }),
-      });
-      notifyLibraryChanged();
-      return { outputPath: result.outputPath, novel: updated };
+      try {
+        const result = await buildEbook({
+          novel,
+          paths: store.getLibraryPaths(),
+          format: fmt,
+          options: customRange ? { minChapter: customRange.minChapter, maxChapter: customRange.maxChapter } : undefined,
+          downloadMissingImages: true,
+          onProgress: (cur, tot, msg) => {
+            sendDownloadProgress({
+              taskId,
+              seriesCode,
+              title: displayTitle,
+              phase: 'building',
+              current: cur,
+              total: tot,
+              message: msg,
+            });
+          },
+        });
+        const updated = store.patchNovel(seriesCode, {
+          builtChapters: customRange ? novel.builtChapters : result.chapterCount,
+          lastBuiltAt: new Date().toISOString(),
+          ...(fmt === 'kepub' ? { kepubPath: result.outputPath } : { epubPath: result.outputPath }),
+        });
+        sendDownloadProgress({
+          taskId,
+          seriesCode,
+          title: displayTitle,
+          phase: 'done',
+          current: result.chapterCount,
+          total: result.chapterCount,
+          message: `Rebuilt ${result.chapterCount} chapters (${fmt.toUpperCase()}).`,
+        });
+        notifyLibraryChanged();
+        return { outputPath: result.outputPath, novel: updated };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendDownloadProgress({
+          taskId,
+          seriesCode,
+          title: displayTitle,
+          phase: 'error',
+          current: 0,
+          total: 1,
+          message: `Error: ${msg}`,
+          error: msg,
+        });
+        throw err;
+      }
     }
   );
 
@@ -749,15 +805,62 @@ function registerIpcHandlers(): void {
         return { outputPath: null };
       }
 
-      const result = await buildEbook({
-        novel,
-        paths: store.getLibraryPaths(),
-        format,
-        options: customRange ? { minChapter: customRange.minChapter, maxChapter: customRange.maxChapter } : undefined,
-        outputPath: saveRes.filePath,
-        downloadMissingImages: true,
+      const displayTitle = novel.customTitle || novel.title;
+      const taskId = `export-${seriesCode}-${Date.now()}`;
+      sendDownloadProgress({
+        taskId,
+        seriesCode,
+        title: displayTitle,
+        phase: 'building',
+        current: 0,
+        total: Math.max(1, novel.cachedChapters),
+        message: `Exporting ${format.toUpperCase()}…`,
       });
-      return { outputPath: result.outputPath };
+
+      try {
+        const result = await buildEbook({
+          novel,
+          paths: store.getLibraryPaths(),
+          format,
+          options: customRange ? { minChapter: customRange.minChapter, maxChapter: customRange.maxChapter } : undefined,
+          outputPath: saveRes.filePath,
+          downloadMissingImages: true,
+          onProgress: (cur, tot, msg) => {
+            sendDownloadProgress({
+              taskId,
+              seriesCode,
+              title: displayTitle,
+              phase: 'building',
+              current: cur,
+              total: tot,
+              message: msg,
+            });
+          },
+        });
+        sendDownloadProgress({
+          taskId,
+          seriesCode,
+          title: displayTitle,
+          phase: 'done',
+          current: result.chapterCount,
+          total: result.chapterCount,
+          message: `Exported ${result.chapterCount} chapters (${format.toUpperCase()}).`,
+        });
+        return { outputPath: result.outputPath };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendDownloadProgress({
+          taskId,
+          seriesCode,
+          title: displayTitle,
+          phase: 'error',
+          current: 0,
+          total: 1,
+          message: `Error: ${msg}`,
+          error: msg,
+        });
+        throw err;
+      }
     }
   );
 
@@ -846,8 +949,16 @@ function registerIpcHandlers(): void {
 
   // Discovery & Recommendations
   ipcMain.handle('discover:search', (_e, query: DiscoverQuery) => discoveryService.search(query));
-  ipcMain.handle('discover:recommendations', (_e, site?: 'ncode' | 'novel18') =>
-    discoveryService.getPersonalizedRecommendations(site)
+  ipcMain.handle(
+    'discover:recommendations',
+    (_e, reqOrSite?: 'ncode' | 'novel18' | SyosetuRecommendationRequest) =>
+      discoveryService.getPersonalizedRecommendations(reqOrSite)
+  );
+  ipcMain.handle('books:recommendations', (_e, req?: BookRecommendationRequest) =>
+    bookRecommendationService.getRecommendations(req)
+  );
+  ipcMain.handle('books:resolveBookmeter', (_e, title: string, author?: string) =>
+    bookRecommendationService.resolveBookmeterBook(title, author)
   );
 
   // Bookmeter (読書メーター)
@@ -1018,6 +1129,7 @@ app.whenReady().then(() => {
     cookieProvider: getBookmeterCookieHeader,
     remoteShelfPusher: pushBookmeterShelfViaBrowser,
   });
+  bookRecommendationService = new BookRecommendationService(bookmeterService);
 
   downloadManager.onProgress((progress) => {
     if (mainWindow && !mainWindow.isDestroyed()) {

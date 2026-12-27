@@ -9,13 +9,13 @@ import {
   BookmeterSearchItem,
   BookmeterShelf,
   DiscoverNovelItem,
-  DownloadTaskProgress,
   ExportFormat,
   KoboDevice,
   NovelRecord,
   ThemeMode,
 } from '../shared/types';
 import { getDesktopApi } from './api/client';
+import { ActivityPage, ActivityTask, ActivityTaskKind } from './components/ActivityPage';
 import { AddNovelModal } from './components/AddNovelModal';
 import { BookDetailDrawer } from './components/BookDetailDrawer';
 import { BookGrid } from './components/BookGrid';
@@ -25,6 +25,7 @@ import { BookmeterModal } from './components/BookmeterModal';
 import { DiscoverPage } from './components/DiscoverPage';
 import { KoboModal } from './components/KoboModal';
 import { ReaderModal } from './components/ReaderModal';
+import { RecommendationsPage } from './components/RecommendationsPage';
 import { SettingsModal } from './components/SettingsModal';
 import { NavFilter, Sidebar } from './components/Sidebar';
 import { ToastContainer, ToastMessage } from './components/ToastContainer';
@@ -79,7 +80,7 @@ export const App: React.FC = () => {
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [isSyncingKobo, setIsSyncingKobo] = useState(false);
   const [isSyncingBookmeter, setIsSyncingBookmeter] = useState(false);
-  const [activeDownloads, setActiveDownloads] = useState<Record<string, DownloadTaskProgress>>({});
+  const [activityTasks, setActivityTasks] = useState<Record<string, ActivityTask>>({});
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const language: AppLanguage = settings?.language || 'en';
@@ -125,6 +126,90 @@ export const App: React.FC = () => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 5200);
   }, []);
+
+  const pruneFinishedTasks = useCallback((map: Record<string, ActivityTask>) => {
+    const entries = Object.entries(map);
+    const finished = entries
+      .filter(([, task]) => task.status !== 'running')
+      .sort((a, b) => (b[1].finishedAt || b[1].startedAt) - (a[1].finishedAt || a[1].startedAt));
+    if (finished.length <= 25) return map;
+    const keepIds = new Set(finished.slice(0, 25).map(([id]) => id));
+    const next: Record<string, ActivityTask> = {};
+    for (const [id, task] of entries) {
+      if (task.status === 'running' || keepIds.has(id)) {
+        next[id] = task;
+      }
+    }
+    return next;
+  }, []);
+
+  const trackRequest = useCallback(
+    async <T,>(
+      opts: {
+        kind: ActivityTaskKind;
+        title: string;
+        detail?: string;
+        seriesCode?: string;
+        successDetail?: (res: T) => string | undefined;
+      },
+      fn: () => Promise<T>
+    ): Promise<T> => {
+      const id = `req-${opts.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const startedAt = Date.now();
+      setActivityTasks((prev) => ({
+        ...prev,
+        [id]: {
+          id,
+          kind: opts.kind,
+          title: opts.title,
+          detail: opts.detail,
+          status: 'running',
+          indeterminate: true,
+          seriesCode: opts.seriesCode,
+          cancellable: false,
+          startedAt,
+        },
+      }));
+      try {
+        const res = await fn();
+        setActivityTasks((prev) => {
+          const existing = prev[id];
+          if (!existing) return prev;
+          return pruneFinishedTasks({
+            ...prev,
+            [id]: {
+              ...existing,
+              status: 'done',
+              indeterminate: false,
+              current: 1,
+              total: 1,
+              detail: opts.successDetail ? opts.successDetail(res) ?? existing.detail : existing.detail,
+              finishedAt: Date.now(),
+            },
+          });
+        });
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setActivityTasks((prev) => {
+          const existing = prev[id];
+          if (!existing) return prev;
+          return pruneFinishedTasks({
+            ...prev,
+            [id]: {
+              ...existing,
+              status: msg === 'Cancelled' ? 'cancelled' : 'error',
+              indeterminate: false,
+              error: msg,
+              finishedAt: Date.now(),
+            },
+          });
+        });
+        throw err;
+      }
+    },
+    [pruneFinishedTasks]
+  );
 
   const refreshCovers = useCallback(
     async (list: NovelRecord[]) => {
@@ -180,17 +265,40 @@ export const App: React.FC = () => {
 
     const unsubProgress = api.onDownloadProgress((prog) => {
       const key = prog.taskId || prog.seriesCode;
-      setActiveDownloads((prev) => {
-        const next = { ...prev };
-        if (prog.phase === 'done' || prog.phase === 'error' || prog.phase === 'cancelled') {
-          delete next[key];
-          if (prog.seriesCode && next[prog.seriesCode]) {
-            delete next[prog.seriesCode];
-          }
-        } else {
-          next[key] = prog;
-        }
-        return next;
+      const isTerminal =
+        prog.phase === 'done' || prog.phase === 'error' || prog.phase === 'cancelled';
+      const isCheckAll =
+        prog.seriesCode === '__check_all__' || prog.taskId.startsWith('check-all-');
+      const isBuildOnly =
+        prog.taskId.startsWith('rebuild-') || prog.taskId.startsWith('export-');
+      const kind: ActivityTaskKind = isCheckAll
+        ? 'update_check'
+        : isBuildOnly
+        ? 'build'
+        : 'download';
+      const indeterminate =
+        !isTerminal && prog.phase === 'fetching_toc' && prog.total <= 1 && prog.current === 0;
+
+      setActivityTasks((prev) => {
+        const existing = prev[key];
+        const nextTask: ActivityTask = {
+          id: key,
+          kind,
+          title: prog.title,
+          detail: prog.message,
+          status: isTerminal ? (prog.phase as 'done' | 'error' | 'cancelled') : 'running',
+          phase: prog.phase,
+          current: prog.current,
+          total: prog.total,
+          indeterminate,
+          seriesCode: isCheckAll ? undefined : prog.seriesCode,
+          cancellable: kind === 'download' && !isTerminal,
+          startedAt: existing?.startedAt || Date.now(),
+          finishedAt: isTerminal ? Date.now() : undefined,
+          error: prog.error,
+        };
+        const updated = { ...prev, [key]: nextTask };
+        return isTerminal ? pruneFinishedTasks(updated) : updated;
       });
     });
 
@@ -238,7 +346,7 @@ export const App: React.FC = () => {
       window.removeEventListener('app:openSettings', onSettingsEvent);
       window.removeEventListener('app:openKobo', onKoboEvent);
     };
-  }, [api, refreshLibrary, refreshCovers, refreshBookmeter, pushToast]);
+  }, [api, refreshLibrary, refreshCovers, refreshBookmeter, pushToast, pruneFinishedTasks]);
 
   useEffect(() => {
     const theme = settings?.theme || 'system';
@@ -393,16 +501,30 @@ export const App: React.FC = () => {
   };
 
   const handleAddNovel = async (req: AddNovelRequest) => {
-    const added = await api.addNovel(req);
-    await refreshLibrary();
-    setActiveFilter('all');
-    setSelectedBookmeterId(null);
-    setSelectedCode(added.seriesCode);
-    pushToast(
-      'success',
-      req.downloadMode === 'metadata_only' ? t('toast.novelSaved') : t('toast.novelReady'),
-      `${added.customTitle || added.title}`
-    );
+    try {
+      const added = await api.addNovel(req);
+      await refreshLibrary();
+      if (req.downloadMode === 'metadata_only') {
+        setActiveFilter('all');
+        setSelectedBookmeterId(null);
+        setSelectedCode(added.seriesCode);
+      }
+      pushToast(
+        'success',
+        req.downloadMode === 'metadata_only' ? t('toast.novelSaved') : t('toast.novelReady'),
+        `${added.customTitle || added.title}`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (req.downloadMode === 'metadata_only') {
+        throw err;
+      }
+      if (msg !== 'Cancelled') {
+        pushToast('error', t('toast.downloadFailed'), msg);
+      } else {
+        pushToast('info', t('toast.downloadCancelled'));
+      }
+    }
   };
 
   const handleQuickAddFromDiscover = async (
@@ -435,7 +557,15 @@ export const App: React.FC = () => {
   const handleSyncBookmeter = async (userId?: string) => {
     setIsSyncingBookmeter(true);
     try {
-      const res = await api.syncBookmeter(userId);
+      const res = await trackRequest(
+        {
+          kind: 'bookmeter',
+          title: t('bm.syncNow'),
+          detail: t('bm.syncing'),
+          successDetail: (r) => t('toast.bmSynced', { count: r.totalSynced }),
+        },
+        () => api.syncBookmeter(userId)
+      );
       await refreshBookmeter();
       const cfg = await api.getSettings();
       setSettings(cfg);
@@ -471,7 +601,15 @@ export const App: React.FC = () => {
     review?: string
   ) => {
     try {
-      let res = await api.setBookmeterBookShelf(book, shelf, review);
+      let res = await trackRequest(
+        {
+          kind: 'bookmeter',
+          title: book.title,
+          detail: t('toast.bmShelfUpdated'),
+          successDetail: (r) => r.message,
+        },
+        () => api.setBookmeterBookShelf(book, shelf, review)
+      );
       await refreshBookmeter();
 
       if (res.requiresSignIn) {
@@ -481,7 +619,15 @@ export const App: React.FC = () => {
         const cfg = await api.getSettings();
         setSettings(cfg);
         if (status.isSignedIn) {
-          res = await api.setBookmeterBookShelf(book, shelf, review);
+          res = await trackRequest(
+            {
+              kind: 'bookmeter',
+              title: book.title,
+              detail: t('toast.bmShelfUpdated'),
+              successDetail: (r) => r.message,
+            },
+            () => api.setBookmeterBookShelf(book, shelf, review)
+          );
           await refreshBookmeter();
         }
       }
@@ -534,7 +680,16 @@ export const App: React.FC = () => {
     format?: ExportFormat
   ) => {
     try {
-      const res = await api.sendToKobo(seriesCodes, mountPath, format);
+      const res = await trackRequest(
+        {
+          kind: 'kobo',
+          title: t('koboModal.sendSection'),
+          detail: t('batch.selected', { count: seriesCodes.length }),
+          seriesCode: seriesCodes.length === 1 ? seriesCodes[0] : undefined,
+          successDetail: (r) => t('toast.sentKobo', { count: r.sent.length }),
+        },
+        () => api.sendToKobo(seriesCodes, mountPath, format)
+      );
       await refreshLibrary();
       if (res.sent.length > 0) {
         pushToast('success', t('toast.sentKobo', { count: res.sent.length }), t('toast.ejectReminder'));
@@ -557,7 +712,18 @@ export const App: React.FC = () => {
   const handleSyncKoboProgress = async (mountPath: string) => {
     setIsSyncingKobo(true);
     try {
-      const res = await api.syncProgressFromKobo(mountPath);
+      const res = await trackRequest(
+        {
+          kind: 'kobo',
+          title: t('kobo.syncProgress'),
+          detail: t('kobo.syncing'),
+          successDetail: (r) =>
+            r.updatedNovels.length > 0
+              ? t('toast.syncedProgress', { count: r.updatedNovels.length })
+              : t('toast.progressUpToDate'),
+        },
+        () => api.syncProgressFromKobo(mountPath)
+      );
       await refreshLibrary();
       if (res.updatedNovels.length > 0) {
         pushToast(
@@ -584,7 +750,17 @@ export const App: React.FC = () => {
 
   const handleImportCli = async () => {
     try {
-      const res = await api.importLegacyCliLibrary();
+      const res = await trackRequest(
+        {
+          kind: 'import',
+          title: t('empty.importCli'),
+          successDetail: (r) =>
+            r.importedCount > 0
+              ? t('toast.cliImported', { count: r.importedCount })
+              : t('toast.cliAllImported'),
+        },
+        () => api.importLegacyCliLibrary()
+      );
       await refreshLibrary();
       if (res.importedCount > 0) {
         pushToast('success', t('toast.cliImported', { count: res.importedCount }));
@@ -605,7 +781,16 @@ export const App: React.FC = () => {
     });
   };
 
+  const activityTaskList = useMemo(() => Object.values(activityTasks), [activityTasks]);
+  const activeActivityCount = useMemo(
+    () => activityTaskList.filter((task) => task.status === 'running').length,
+    [activityTaskList]
+  );
+
+  const isRecommendationsView = activeFilter === 'recommendations';
   const isDiscoverView = activeFilter === 'discover';
+  const isActivityView = activeFilter === 'activity';
+  const isExploreView = isDiscoverView || isRecommendationsView || isActivityView;
   const heading = activeFilter.startsWith('shelf:')
     ? t('heading.shelf', { name: activeFilter.slice(6) })
     : t(FILTER_HEADING_KEYS[activeFilter] || 'heading.all');
@@ -623,11 +808,12 @@ export const App: React.FC = () => {
           activeFilter={activeFilter}
           onSelectFilter={(f) => {
             setActiveFilter(f);
-            if (f === 'discover') {
+            if (f === 'discover' || f === 'recommendations' || f === 'activity') {
               setSelectedCode(null);
               setSelectedBookmeterId(null);
             }
           }}
+          activeActivityCount={activeActivityCount}
           koboDevices={koboDevices}
           onOpenKobo={() => setShowKoboModal(true)}
           onQuickSyncKoboProgress={handleSyncKoboProgress}
@@ -653,18 +839,60 @@ export const App: React.FC = () => {
             isCheckingUpdates={isCheckingUpdates}
             onCheckAllUpdates={handleCheckAllUpdates}
             onOpenAddModal={() => setShowAddModal(true)}
-            isDiscoverView={isDiscoverView}
+            isDiscoverView={isExploreView}
             activeTheme={settings?.theme || 'system'}
             onChangeTheme={handleThemeChange}
           />
 
           <div className="workspace-body">
-            {isDiscoverView ? (
+            {isActivityView ? (
+              <ActivityPage
+                tasks={activityTaskList}
+                ownedCodes={ownedCodes}
+                onCancelDownload={(code) => api.cancelDownload(code)}
+                onOpenInLibrary={(code) => {
+                  setActiveFilter('all');
+                  setSelectedBookmeterId(null);
+                  setSelectedCode(code);
+                }}
+                onDismissTask={(id) =>
+                  setActivityTasks((prev) => {
+                    const next = { ...prev };
+                    delete next[id];
+                    return next;
+                  })
+                }
+                onClearFinished={() =>
+                  setActivityTasks((prev) => {
+                    const next: Record<string, ActivityTask> = {};
+                    for (const [id, task] of Object.entries(prev)) {
+                      if (task.status === 'running') next[id] = task;
+                    }
+                    return next;
+                  })
+                }
+              />
+            ) : isRecommendationsView ? (
+              <RecommendationsPage
+                ownedCodes={ownedCodes}
+                bookmeterShelfById={bookmeterShelfById}
+                onLoadBookRecommendations={(req) => api.getBookRecommendations(req)}
+                onResolveBookmeterBook={(title, author) => api.resolveBookmeterBook(title, author)}
+                onSetBookmeterShelf={(book, shelf) => handleSetBookmeterShelf(book, shelf)}
+                onLoadSyosetuRecommendations={(req) => api.getPersonalizedRecommendations(req)}
+                onQuickAddSyosetu={handleQuickAddFromDiscover}
+                onOpenInLibrary={(code) => {
+                  setActiveFilter('all');
+                  setSelectedBookmeterId(null);
+                  setSelectedCode(code);
+                }}
+                onOpenExternal={(u) => api.openExternalUrl(u)}
+              />
+            ) : isDiscoverView ? (
               <DiscoverPage
                 ownedCodes={ownedCodes}
                 bookmeterShelfById={bookmeterShelfById}
                 onSearch={(q) => api.discoverSearch(q)}
-                onLoadRecommendations={(site) => api.getPersonalizedRecommendations(site)}
                 onQuickAdd={handleQuickAddFromDiscover}
                 onOpenInLibrary={(code) => {
                   setActiveFilter('all');
@@ -672,7 +900,6 @@ export const App: React.FC = () => {
                   setSelectedCode(code);
                 }}
                 onSearchBookmeter={(kw, p) => api.searchBookmeter(kw, p)}
-                onLoadBookmeterRecommendations={() => api.getBookmeterRecommendations()}
                 onSetBookmeterShelf={(book, shelf) => handleSetBookmeterShelf(book, shelf)}
                 onOpenExternal={(u) => api.openExternalUrl(u)}
               />
@@ -847,8 +1074,11 @@ export const App: React.FC = () => {
                     novel={selectedNovel}
                     coverUrl={coverMap[selectedNovel.seriesCode]}
                     koboDevices={koboDevices}
-                    isDownloading={Object.values(activeDownloads).some(
-                      (dl) => dl.seriesCode === selectedNovel.seriesCode
+                    isDownloading={activityTaskList.some(
+                      (task) =>
+                        task.status === 'running' &&
+                        task.seriesCode === selectedNovel.seriesCode &&
+                        (task.kind === 'download' || task.kind === 'build')
                     )}
                     onClose={() => setSelectedCode(null)}
                     onUpdateMeta={async (code, patch) => {
@@ -857,7 +1087,20 @@ export const App: React.FC = () => {
                     }}
                     onContinueDownload={handleContinueDownload}
                     onCheckUpdates={async (code) => {
-                      const res = await api.checkNovelUpdates(code);
+                      const targetTitle = selectedNovel.customTitle || selectedNovel.title;
+                      const res = await trackRequest(
+                        {
+                          kind: 'update_check',
+                          title: targetTitle,
+                          detail: t('drawer.checkUpdates'),
+                          seriesCode: code,
+                          successDetail: (r) =>
+                            r.newChapters > 0
+                              ? t('badge.newChapters', { count: r.newChapters })
+                              : t('toast.allUpToDate'),
+                        },
+                        () => api.checkNovelUpdates(code)
+                      );
                       await refreshLibrary();
                       if (res.error) {
                         pushToast('error', t('toast.updateCheckFailed'), res.error);
@@ -1073,9 +1316,7 @@ export const App: React.FC = () => {
           })()}
 
         <ToastContainer
-          activeDownloads={Object.values(activeDownloads)}
           toasts={toasts}
-          onCancelDownload={(code) => api.cancelDownload(code)}
           onDismissToast={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
         />
       </div>

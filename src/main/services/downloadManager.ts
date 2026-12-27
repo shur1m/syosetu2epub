@@ -545,16 +545,81 @@ export class DownloadManager {
   public async checkAllUpdates(): Promise<UpdateCheckResult[]> {
     const novels = this.store.listNovels();
     const results: UpdateCheckResult[] = [];
-    const delay = Math.max(300, this.store.getSettings().requestDelayMs);
+    if (novels.length === 0) return results;
 
-    for (let i = 0; i < novels.length; i++) {
-      const res = await this.checkNovelUpdates(novels[i].seriesCode);
-      results.push(res);
-      if (i < novels.length - 1) {
-        await sleep(delay);
+    const delay = Math.max(300, this.store.getSettings().requestDelayMs);
+    const taskId = `check-all-${Date.now()}`;
+
+    this.emit({
+      taskId,
+      seriesCode: '__check_all__',
+      title: 'Checking for Updates',
+      phase: 'fetching_toc',
+      current: 0,
+      total: novels.length,
+      message: `Checking 0/${novels.length} novels…`,
+    });
+
+    try {
+      for (let i = 0; i < novels.length; i++) {
+        const novel = novels[i];
+        const title = novel.customTitle || novel.title;
+        this.emit({
+          taskId,
+          seriesCode: '__check_all__',
+          title: 'Checking for Updates',
+          phase: 'fetching_toc',
+          current: i,
+          total: novels.length,
+          message: `Checking ${i + 1}/${novels.length}: ${title}`,
+        });
+
+        const res = await this.checkNovelUpdates(novel.seriesCode);
+        results.push(res);
+
+        this.emit({
+          taskId,
+          seriesCode: '__check_all__',
+          title: 'Checking for Updates',
+          phase: 'fetching_toc',
+          current: i + 1,
+          total: novels.length,
+          message: `Checked ${i + 1}/${novels.length}: ${title}`,
+        });
+
+        if (i < novels.length - 1) {
+          await sleep(delay);
+        }
       }
+
+      const updatedCount = results.filter((r) => r.newChapters > 0).length;
+      this.emit({
+        taskId,
+        seriesCode: '__check_all__',
+        title: 'Checking for Updates',
+        phase: 'done',
+        current: novels.length,
+        total: novels.length,
+        message:
+          updatedCount > 0
+            ? `Found updates for ${updatedCount} novel(s).`
+            : `Checked ${novels.length} novel(s) — all up to date.`,
+      });
+      return results;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.emit({
+        taskId,
+        seriesCode: '__check_all__',
+        title: 'Checking for Updates',
+        phase: 'error',
+        current: results.length,
+        total: novels.length,
+        message: `Error: ${msg}`,
+        error: msg,
+      });
+      throw err;
     }
-    return results;
   }
 
   public getChapterContent(seriesCode: string, chapterIndex: number): ChapterContentView {

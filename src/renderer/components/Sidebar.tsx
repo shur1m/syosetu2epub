@@ -1,18 +1,21 @@
 import React from 'react';
 import {
+  Activity,
   ArrowUpFromLine,
   BookOpen,
   BookMarked,
   CheckCircle2,
-  Compass,
   DownloadCloud,
   FolderHeart,
   Heart,
   Layers,
   Library,
+  Loader2,
   PauseCircle,
   RefreshCw,
+  Search,
   Settings,
+  Sparkles,
   Tablet,
 } from 'lucide-react';
 import { BookmeterAccountStatus, BookmeterBook, KoboDevice, NovelRecord } from '../../shared/types';
@@ -28,6 +31,8 @@ export type NavFilter =
   | 'on_hold'
   | 'updates'
   | 'on_kobo'
+  | 'activity'
+  | 'recommendations'
   | 'discover'
   | `shelf:${string}`;
 
@@ -37,6 +42,7 @@ interface SidebarProps {
   bookmeterStatus: BookmeterAccountStatus | null;
   activeFilter: NavFilter;
   onSelectFilter: (filter: NavFilter) => void;
+  activeActivityCount: number;
   koboDevices: KoboDevice[];
   onOpenKobo: () => void;
   onQuickSyncKoboProgress: (mountPath: string) => void;
@@ -63,6 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   bookmeterStatus,
   activeFilter,
   onSelectFilter,
+  activeActivityCount,
   koboDevices,
   onOpenKobo,
   onQuickSyncKoboProgress,
@@ -134,11 +141,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="nav-list">
             <button
               type="button"
+              id="nav-recommendations"
+              className={`nav-item ${activeFilter === 'recommendations' ? 'active' : ''}`}
+              onClick={() => onSelectFilter('recommendations')}
+            >
+              <Sparkles size={16} />
+              <span>{t('nav.recommendations')}</span>
+            </button>
+            <button
+              type="button"
               id="nav-discover"
               className={`nav-item ${activeFilter === 'discover' ? 'active' : ''}`}
               onClick={() => onSelectFilter('discover')}
             >
-              <Compass size={16} />
+              <Search size={16} />
               <span>{t('nav.discover')}</span>
             </button>
           </div>
@@ -218,6 +234,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div>
           <div className="nav-section-label">{t('nav.section.sync')}</div>
           <div className="nav-list">
+            <button
+              type="button"
+              id="nav-activity"
+              className={`nav-item ${activeFilter === 'activity' ? 'active' : ''}`}
+              onClick={() => onSelectFilter('activity')}
+            >
+              {activeActivityCount > 0 ? (
+                <Loader2 size={16} className="spin" style={{ color: 'var(--accent-indigo)' }} />
+              ) : (
+                <Activity size={16} />
+              )}
+              <span>{t('nav.activity')}</span>
+              <span className={`nav-count ${activeActivityCount > 0 ? 'active-progress' : ''}`}>
+                {activeActivityCount}
+              </span>
+            </button>
+
             <button
               type="button"
               id="nav-updates"

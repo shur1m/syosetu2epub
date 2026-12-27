@@ -389,6 +389,11 @@ button {
   color: var(--accent-vermilion);
 }
 
+.nav-count.active-progress {
+  background: var(--accent-indigo);
+  color: #ffffff;
+}
+
 /* Kobo Sidebar Widget */
 .sidebar-footer {
   padding: 12px;
@@ -1863,6 +1868,283 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.rec-reason-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--accent-matcha);
+  font-weight: 500;
+}
+
+.rec-load-more-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 0 18px;
+}
+
+/* Downloads & Activity Tab */
+.activity-pane {
+  gap: 22px;
+}
+
+.activity-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.activity-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.activity-section-header h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.activity-empty-card {
+  background: var(--bg-surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 36px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.activity-empty-card h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.activity-empty-card p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  max-width: 460px;
+}
+
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.activity-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.activity-card.is-running {
+  border-left: 3px solid var(--accent-indigo);
+}
+
+.activity-card.is-done {
+  border-left: 3px solid var(--accent-matcha);
+}
+
+.activity-card.is-error {
+  border-left: 3px solid var(--accent-vermilion);
+}
+
+.activity-card.is-cancelled {
+  border-left: 3px solid var(--border-strong);
+}
+
+.activity-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.activity-card-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.activity-kind-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--accent-indigo-soft);
+  color: var(--accent-indigo);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.activity-status-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.activity-status-icon.is-done {
+  background: var(--accent-matcha-soft);
+  color: var(--accent-matcha);
+}
+
+.activity-status-icon.is-error {
+  background: var(--accent-vermilion-soft);
+  color: var(--accent-vermilion);
+}
+
+.activity-status-icon.is-cancelled {
+  background: var(--bg-surface-muted);
+  color: var(--ink-muted);
+}
+
+.activity-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.activity-task-title {
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 480px;
+}
+
+.activity-task-detail {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  margin-top: 3px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.activity-task-detail.is-error {
+  color: var(--accent-vermilion);
+}
+
+.activity-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.activity-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.activity-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.badge-soft-vermilion {
+  background: var(--accent-vermilion-soft);
+  color: var(--accent-vermilion);
+}
+
+/* Native <progress> styling (determinate + indeterminate) */
+progress.activity-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  display: block;
+  width: 100%;
+  height: 7px;
+  --progress-bar-radius: 999px;
+  border-radius: var(--progress-bar-radius);
+  background: var(--bg-surface-muted);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.08);
+  container-type: inline-size;
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.4s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.activity-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+progress.activity-progress:dir(rtl) {
+  --progress-bar-indeterminate-animation: activity-progress-indeterminate
+    var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+
+progress.activity-progress:indeterminate {
+  --progress-bar-animation: var(
+    --progress-bar-indeterminate-animation,
+    activity-progress-indeterminate
+      var(--progress-bar-indeterminate-animation-duration) infinite linear
+  );
+}
+
+progress.activity-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.activity-progress::-webkit-progress-value {
+  background: var(--accent-indigo);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.25s ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+progress.activity-progress::-moz-progress-bar {
+  background: var(--accent-indigo);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.25s ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes activity-progress-indeterminate {
+  from,
+  to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
 }
 
 /* Custom subtle scrollbars */

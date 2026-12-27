@@ -5,6 +5,8 @@ import {
   BookmeterBook,
   BookmeterSearchItem,
   BookmeterShelf,
+  BookRecommendationItem,
+  BookRecommendationRequest,
   ChapterContentView,
   ContinueDownloadRequest,
   CoverPalette,
@@ -16,6 +18,7 @@ import {
   KoboBookEntry,
   KoboDevice,
   NovelRecord,
+  SyosetuRecommendationRequest,
 } from '../../shared/types';
 import { renderCoverCanvasDataUrl } from '../utils/coverRenderer';
 
@@ -801,19 +804,124 @@ function createBrowserPreviewApi(): DesktopAPI {
         items: list,
       };
     },
-    getPersonalizedRecommendations: async (site = 'ncode') => {
+    getPersonalizedRecommendations: async (
+      reqOrSite: 'ncode' | 'novel18' | SyosetuRecommendationRequest = 'ncode'
+    ) => {
+      const req: SyosetuRecommendationRequest =
+        typeof reqOrSite === 'string' ? { site: reqOrSite } : reqOrSite || {};
+      const site = req.site === 'novel18' ? 'novel18' : 'ncode';
       const owned = new Set(novels.map((n) => n.seriesCode));
+      const excluded = new Set([...(req.excludeCodes || []), ...(req.dismissedCodes || [])]);
       const base = await createBrowserPreviewApi().discoverSearch({
         site,
         order: 'weeklypoint',
         limit: 20,
       });
+      const items = base.items
+        .filter((i) => !owned.has(i.seriesCode) && !excluded.has(i.seriesCode))
+        .map((i, idx) => ({
+          ...i,
+          reason:
+            idx % 2 === 0 ? '好みのタグ「ファンタジー」に一致' : '完結済みの高評価名作',
+          reasonKind: (idx % 2 === 0 ? 'tag' : 'completed_gem') as 'tag' | 'completed_gem',
+        }));
       return {
         basedOnTags: ['ファンタジー', '異世界転生', 'VRMMO'],
         basedOnGenres: site === 'novel18' ? [] : [201, 401],
-        items: base.items.filter((i) => !owned.has(i.seriesCode)).slice(0, 6),
+        basedOnAuthors: ['蒼井ミコト'],
+        mode: req.mode || 'mix',
+        page: req.page || 1,
+        hasMore: false,
+        items: items.slice(0, req.limit || 12),
       };
     },
+    getBookRecommendations: async (req: BookRecommendationRequest = {}) => {
+      const mockItems: BookRecommendationItem[] = [
+        {
+          id: 'bm:21988102',
+          bookId: '21988102',
+          title: 'カフネ',
+          author: '阿部暁子',
+          publisher: '講談社',
+          pageCount: 288,
+          url: 'https://bookmeter.com/books/21988102',
+          registrationsCount: 27800,
+          reviewsCount: 9500,
+          sourceId: 'hontai',
+          sourceLabel: '本屋大賞',
+          awardBadge: '本屋大賞 2025年 大賞',
+          reason: '全国の書店員が選んだ注目作',
+        },
+        {
+          id: 'bm:20714511',
+          bookId: '20714511',
+          title: '方舟',
+          author: '夕木春央',
+          publisher: '講談社',
+          pageCount: 304,
+          url: 'https://bookmeter.com/books/20714511',
+          registrationsCount: 38900,
+          reviewsCount: 14100,
+          sourceId: 'wiki_mystery',
+          sourceLabel: 'このミス',
+          awardBadge: 'このミス 2023',
+          reason: 'このミステリーがすごい！注目作',
+        },
+        {
+          id: 'bm:18502911',
+          bookId: '18502911',
+          title: 'コンビニ人間',
+          author: '村田沙耶香',
+          publisher: '文藝春秋',
+          pageCount: 162,
+          url: 'https://bookmeter.com/books/18502911',
+          registrationsCount: 92400,
+          reviewsCount: 28700,
+          sourceId: 'akutagawa',
+          sourceLabel: '芥川賞',
+          awardBadge: '第155回 芥川賞',
+          reason: '純文学の登竜門・芥川賞受賞作',
+        },
+        {
+          id: 'bm:20987412',
+          bookId: '20987412',
+          title: '変な家',
+          author: '雨穴',
+          publisher: '飛鳥新社',
+          pageCount: 240,
+          url: 'https://bookmeter.com/books/20987412',
+          registrationsCount: 64200,
+          reviewsCount: 21300,
+          sourceId: 'tohan',
+          sourceLabel: 'トーハン',
+          awardBadge: 'トーハン 週間ベストセラー',
+          reason: '日本の書店で今売れている話題作',
+        },
+      ];
+      const excluded = new Set([...(req.excludeIds || []), ...(req.dismissedIds || [])]);
+      const items = mockItems
+        .filter((i) => !excluded.has(i.id))
+        .map((i) => ({
+          ...i,
+          currentShelf: i.bookId
+            ? bookmeterBooks.find((b) => b.bookId === i.bookId)?.shelf
+            : undefined,
+        }));
+      return {
+        category: req.category || 'mix',
+        page: req.page || 1,
+        hasMore: false,
+        basedOnAuthors: ['宮島未奈', 'アンディ・ウィアー'],
+        activeSources: ['本屋大賞', 'このミス', '芥川賞', 'トーハン'],
+        items,
+      };
+    },
+    resolveBookmeterBook: async (title: string, author?: string) => ({
+      bookId: String(Math.abs(title.length * 100003 + (author?.length || 1) * 97)),
+      title,
+      author: author || '不明',
+      url: `https://bookmeter.com/search?keyword=${encodeURIComponent(title)}`,
+    }),
     getBookmeterStatus: async (): Promise<BookmeterAccountStatus> => {
       const counts: Record<BookmeterShelf, number> = { read: 0, reading: 0, stacked: 0, wish: 0 };
       for (const b of bookmeterBooks) counts[b.shelf] += 1;
