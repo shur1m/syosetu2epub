@@ -35,6 +35,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { getGenreLabel, TranslationKey } from '../i18n/translations';
 
 interface RecommendationsPageProps {
+  isActive?: boolean;
   ownedCodes: Set<string>;
   bookmeterShelfById: Map<string, BookmeterShelf>;
   onLoadBookRecommendations: (
@@ -100,6 +101,7 @@ const SYOSETU_MODES: Array<{ id: SyosetuRecommendationMode; labelKey: Translatio
 ];
 
 export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
+  isActive = true,
   ownedCodes,
   bookmeterShelfById,
   onLoadBookRecommendations,
@@ -275,10 +277,10 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
     }
   }, [activeTab]);
 
-  // Infinite scroll observer
+  // Infinite scroll observer (paused when view is hidden off-screen)
   useEffect(() => {
     const node = sentinelRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') return;
+    if (!isActive || !node || typeof IntersectionObserver === 'undefined') return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -311,6 +313,7 @@ export const RecommendationsPage: React.FC<RecommendationsPageProps> = ({
     observer.observe(node);
     return () => observer.disconnect();
   }, [
+    isActive,
     activeTab,
     bookCategory,
     bookHasMore,

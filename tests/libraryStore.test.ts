@@ -351,5 +351,69 @@ describe('LibraryStore', () => {
     expect(reloaded?.kepubPath).toBeUndefined();
     expect(reloaded?.currentChapter).toBe(2);
   });
+
+  it('returns lightweight summaries without chapters[] and reconciles external disk changes asynchronously', async () => {
+    const appDir = makeTempDir();
+    const store = new LibraryStore(appDir);
+    const paths = store.getLibraryPaths();
+    const now = new Date().toISOString();
+
+    const cacheDir = path.join(paths.cacheRootDir, 'n6666ff');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, '1.html'), '<p>ch1</p>', 'utf-8');
+    fs.writeFileSync(path.join(cacheDir, '3.html'), '<p>ch3</p>', 'utf-8');
+
+    store.upsertNovel({
+      seriesCode: 'n6666ff',
+      sourceSite: 'ncode',
+      url: 'https://ncode.syosetu.com/n6666ff/',
+      title: 'サマリーテスト',
+      author: '作者C',
+      synopsis: '',
+      tags: [],
+      shelves: [],
+      publicationStatus: 'ongoing',
+      isShortStory: false,
+      totalRemoteChapters: 5,
+      cachedChapters: 0,
+      builtChapters: 0,
+      chapters: [1, 2, 3, 4, 5].map((index) => ({ index, title: `第${index}話`, cached: false })),
+      readingStatus: 'stacked',
+      currentChapter: 0,
+      readingPercent: 0,
+      notes: '',
+      coverPath: path.join(paths.coversDir, 'n6666ff.jpg'),
+      coverPalette: 'indigo',
+      buildOptions: createDefaultBuildOptions(store.getSettings()),
+      addedAt: now,
+      updatedAt: now,
+    });
+
+    const summaries = store.listNovelSummaries((n) =>
+      n.coverPath ? `syosetu-cover://local/${path.basename(n.coverPath)}` : undefined
+    );
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].chapters).toEqual([]);
+    expect(summaries[0].chapterCount).toBe(5);
+    expect(summaries[0].cachedChapters).toBe(2);
+    expect(summaries[0].highestCachedChapter).toBe(3);
+    expect(summaries[0].coverUrl).toBe('syosetu-cover://local/n6666ff.jpg');
+
+    // Full getNovel still returns full chapter metadata
+    const full = store.getNovel('n6666ff');
+    expect(full?.chapters).toHaveLength(5);
+    expect(full?.chapters.filter((c) => c.cached).map((c) => c.index)).toEqual([1, 3]);
+
+    // Simulate external filesystem change (chapter 4 added on disk outside the app)
+    fs.writeFileSync(path.join(cacheDir, '4.html'), '<p>ch4</p>', 'utf-8');
+    const changed = await store.reconcileAllCachedCountsAsync();
+    expect(changed).toBe(true);
+    expect(store.getNovel('n6666ff')?.cachedChapters).toBe(3);
+    expect(store.getNovel('n6666ff')?.highestCachedChapter).toBe(4);
+
+    // Second run with no disk changes should return false
+    const changedAgain = await store.reconcileAllCachedCountsAsync();
+    expect(changedAgain).toBe(false);
+  });
 });
 

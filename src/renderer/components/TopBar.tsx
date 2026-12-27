@@ -22,7 +22,7 @@ interface TopBarProps {
   onChangeTheme: (theme: ThemeMode) => void;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({
+export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
   searchQuery,
   onSearchChange,
   sortKey,
@@ -35,7 +35,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   isDiscoverView,
   activeTheme,
   onChangeTheme,
-}) => {
+}) {
   const { language, setLanguage, t } = useI18n();
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
@@ -198,4 +198,4 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
     </header>
   );
-};
+});

@@ -1,5 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookMarked, BookPlus, Compass, FolderInput, Send, X } from 'lucide-react';
+import React, {
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { BookMarked, BookPlus, Compass, FolderInput, Loader2, Send, X } from 'lucide-react';
 import {
   AddNovelRequest,
   AppLanguage,
@@ -15,18 +24,11 @@ import {
   ThemeMode,
 } from '../shared/types';
 import { getDesktopApi } from './api/client';
-import { ActivityPage, ActivityTask, ActivityTaskKind } from './components/ActivityPage';
-import { AddNovelModal } from './components/AddNovelModal';
+import type { ActivityTask, ActivityTaskKind } from './components/ActivityPage';
 import { BookDetailDrawer } from './components/BookDetailDrawer';
 import { BookGrid } from './components/BookGrid';
 import { BookList } from './components/BookList';
 import { BookmeterDetailDrawer } from './components/BookmeterDetailDrawer';
-import { BookmeterModal } from './components/BookmeterModal';
-import { DiscoverPage } from './components/DiscoverPage';
-import { KoboModal } from './components/KoboModal';
-import { ReaderModal } from './components/ReaderModal';
-import { RecommendationsPage } from './components/RecommendationsPage';
-import { SettingsModal } from './components/SettingsModal';
 import { NavFilter, Sidebar } from './components/Sidebar';
 import { ToastContainer, ToastMessage } from './components/ToastContainer';
 import { SortKey, TopBar, ViewMode } from './components/TopBar';
@@ -34,7 +36,35 @@ import { I18nProvider } from './i18n/I18nContext';
 import { translate, TranslationKey } from './i18n/translations';
 import { getNovelCanonicalShelf, hasNewChaptersUpdate } from './utils/shelfMapping';
 
+// Code-split secondary pages and modals so initial startup only parses the core library view
+const ActivityPage = lazy(() =>
+  import('./components/ActivityPage').then((m) => ({ default: m.ActivityPage }))
+);
+const AddNovelModal = lazy(() =>
+  import('./components/AddNovelModal').then((m) => ({ default: m.AddNovelModal }))
+);
+const BookmeterModal = lazy(() =>
+  import('./components/BookmeterModal').then((m) => ({ default: m.BookmeterModal }))
+);
+const DiscoverPage = lazy(() =>
+  import('./components/DiscoverPage').then((m) => ({ default: m.DiscoverPage }))
+);
+const KoboModal = lazy(() =>
+  import('./components/KoboModal').then((m) => ({ default: m.KoboModal }))
+);
+const ReaderModal = lazy(() =>
+  import('./components/ReaderModal').then((m) => ({ default: m.ReaderModal }))
+);
+const RecommendationsPage = lazy(() =>
+  import('./components/RecommendationsPage').then((m) => ({ default: m.RecommendationsPage }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+
 type SourceFilter = 'all' | 'syosetu' | 'bookmeter';
+
+const JA_COLLATOR = new Intl.Collator('ja');
 
 const FILTER_HEADING_KEYS: Record<string, TranslationKey> = {
   all: 'heading.all',
@@ -49,6 +79,15 @@ const FILTER_HEADING_KEYS: Record<string, TranslationKey> = {
 
 const SHARED_SHELF_FILTERS = new Set<string>(['all', 'reading', 'completed', 'stacked', 'wish']);
 
+const ViewSuspenseFallback: React.FC = () => (
+  <div
+    className="row-gap"
+    style={{ flex: 1, justifyContent: 'center', alignItems: 'center', color: 'var(--ink-muted)' }}
+  >
+    <Loader2 size={18} className="spin" />
+  </div>
+);
+
 export const App: React.FC = () => {
   const api = useMemo(() => getDesktopApi(), []);
 
@@ -61,11 +100,20 @@ export const App: React.FC = () => {
   const [platform, setPlatform] = useState<string>('darwin');
 
   const [activeFilter, setActiveFilter] = useState<NavFilter>('all');
+  const [visitedExploreViews, setVisitedExploreViews] = useState<
+    Record<'discover' | 'recommendations' | 'activity', boolean>
+  >({
+    discover: false,
+    recommendations: false,
+    activity: false,
+  });
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [sortKey, setSortKey] = useState<SortKey>('updated');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
+  const [selectedNovelDetail, setSelectedNovelDetail] = useState<NovelRecord | null>(null);
   const [selectedBookmeterId, setSelectedBookmeterId] = useState<string | null>(null);
   const [checkedCodes, setCheckedCodes] = useState<Set<string>>(new Set());
 
@@ -76,6 +124,7 @@ export const App: React.FC = () => {
   const [readerState, setReaderState] = useState<{ seriesCode: string; chapterIndex: number } | null>(
     null
   );
+  const [readerNovelDetail, setReaderNovelDetail] = useState<NovelRecord | null>(null);
 
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [isSyncingKobo, setIsSyncingKobo] = useState(false);
@@ -84,6 +133,9 @@ export const App: React.FC = () => {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const language: AppLanguage = settings?.language || 'en';
+  const languageRef = useRef<AppLanguage>(language);
+  languageRef.current = language;
+
   const t = useCallback(
     (key: TranslationKey, vars?: Record<string, string | number>) => translate(language, key, vars),
     [language]
@@ -214,24 +266,122 @@ export const App: React.FC = () => {
   const refreshCovers = useCallback(
     async (list: NovelRecord[]) => {
       const next: Record<string, string> = {};
-      await Promise.all(
-        list.map(async (n) => {
-          if (n.coverPath) {
+      const needDataUrl: NovelRecord[] = [];
+
+      for (const n of list) {
+        if (n.coverUrl) {
+          // Direct syosetu-cover:// protocol URL from Electron main process (zero IPC overhead)
+          next[n.seriesCode] = n.coverUrl;
+        } else if (n.coverPath) {
+          needDataUrl.push(n);
+        }
+      }
+
+      if (needDataUrl.length > 0) {
+        await Promise.all(
+          needDataUrl.map(async (n) => {
             const dataUrl = await api.getCoverDataUrl(n.seriesCode);
             if (dataUrl) next[n.seriesCode] = dataUrl;
+          })
+        );
+      }
+
+      setCoverMap((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(next);
+        if (prevKeys.length === nextKeys.length) {
+          let identical = true;
+          for (let i = 0; i < nextKeys.length; i++) {
+            const k = nextKeys[i];
+            if (prev[k] !== next[k]) {
+              identical = false;
+              break;
+            }
           }
-        })
-      );
-      setCoverMap(next);
+          if (identical) return prev;
+        }
+        return next;
+      });
     },
     [api]
   );
 
+  const libraryRefreshInFlightRef = useRef<Promise<void> | null>(null);
+  const libraryRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const libraryRefreshPendingRef = useRef(false);
+
   const refreshLibrary = useCallback(async () => {
-    const list = await api.getLibrary();
-    setNovels(list);
-    await refreshCovers(list);
+    if (libraryRefreshInFlightRef.current) {
+      libraryRefreshPendingRef.current = true;
+      return libraryRefreshInFlightRef.current;
+    }
+    const run = (async () => {
+      const list = await api.getLibrary();
+      setNovels(list);
+      await refreshCovers(list);
+    })().finally(() => {
+      libraryRefreshInFlightRef.current = null;
+      if (libraryRefreshPendingRef.current) {
+        libraryRefreshPendingRef.current = false;
+        void refreshLibrary();
+      }
+    });
+    libraryRefreshInFlightRef.current = run;
+    return run;
   }, [api, refreshCovers]);
+
+  const scheduleLibraryRefresh = useCallback(() => {
+    if (libraryRefreshTimerRef.current) return;
+    libraryRefreshTimerRef.current = setTimeout(() => {
+      libraryRefreshTimerRef.current = null;
+      void refreshLibrary();
+    }, 40);
+  }, [refreshLibrary]);
+
+  // Apply a single-novel mutation immediately to local state so clicks feel instant
+  const applyNovelUpdate = useCallback((updated: NovelRecord) => {
+    const summary: NovelRecord = {
+      ...updated,
+      chapters: updated.chapters.length > 0 ? [] : updated.chapters,
+      chapterCount: updated.chapterCount ?? updated.chapters.length,
+      highestCachedChapter:
+        updated.highestCachedChapter ??
+        (updated.chapters.length > 0
+          ? updated.chapters.reduce((max, ch) => (ch.cached && ch.index > max ? ch.index : max), 0)
+          : updated.cachedChapters),
+    };
+    setNovels((prev) => {
+      const idx = prev.findIndex((n) => n.seriesCode === updated.seriesCode);
+      if (idx < 0) return [summary, ...prev];
+      const next = prev.slice();
+      next[idx] = summary;
+      return next;
+    });
+    if (updated.coverUrl) {
+      setCoverMap((prev) =>
+        prev[updated.seriesCode] === updated.coverUrl
+          ? prev
+          : { ...prev, [updated.seriesCode]: updated.coverUrl! }
+      );
+    } else if (!updated.coverPath) {
+      setCoverMap((prev) => {
+        if (!(updated.seriesCode in prev)) return prev;
+        const next = { ...prev };
+        delete next[updated.seriesCode];
+        return next;
+      });
+    }
+    if (updated.chapters.length > 0) {
+      setSelectedNovelDetail((prev) =>
+        prev && prev.seriesCode === updated.seriesCode ? updated : prev
+      );
+      setReaderNovelDetail((prev) =>
+        prev && prev.seriesCode === updated.seriesCode ? updated : prev
+      );
+    }
+  }, []);
+
+  const bookmeterRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshBookmeter = useCallback(async () => {
     const [bmStatus, bmBooks] = await Promise.all([
@@ -242,13 +392,21 @@ export const App: React.FC = () => {
     setBookmeterBooks(bmBooks);
   }, [api]);
 
+  const scheduleBookmeterRefresh = useCallback(() => {
+    if (bookmeterRefreshTimerRef.current) return;
+    bookmeterRefreshTimerRef.current = setTimeout(() => {
+      bookmeterRefreshTimerRef.current = null;
+      void refreshBookmeter();
+    }, 40);
+  }, [refreshBookmeter]);
+
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [lib, cfg, devs, info, bmStatus, bmBooks] = await Promise.all([
+      // Load library, settings, info, and Bookmeter data immediately without blocking on Kobo USB scan
+      const [lib, cfg, info, bmStatus, bmBooks] = await Promise.all([
         api.getLibrary(),
         api.getSettings(),
-        api.detectKoboDevices(),
         api.getAppInfo(),
         api.getBookmeterStatus(),
         api.getBookmeterBooks(),
@@ -256,11 +414,18 @@ export const App: React.FC = () => {
       if (!mounted) return;
       setNovels(lib);
       setSettings(cfg);
-      setKoboDevices(devs);
       setPlatform(info.platform);
       setBookmeterStatus(bmStatus);
       setBookmeterBooks(bmBooks);
-      await refreshCovers(lib);
+      void refreshCovers(lib);
+
+      // Detect Kobo devices in parallel after initial paint is unblocked
+      api
+        .detectKoboDevices()
+        .then((devs) => {
+          if (mounted) setKoboDevices(devs);
+        })
+        .catch(() => {});
     })();
 
     const unsubProgress = api.onDownloadProgress((prog) => {
@@ -303,7 +468,7 @@ export const App: React.FC = () => {
     });
 
     const unsubLib = api.onLibraryChanged(() => {
-      refreshLibrary();
+      scheduleLibraryRefresh();
     });
 
     const unsubKobo = api.onKoboStatusChanged((devs) => {
@@ -311,15 +476,15 @@ export const App: React.FC = () => {
     });
 
     const unsubBookmeter = api.onBookmeterChanged(() => {
-      refreshBookmeter();
+      scheduleBookmeterRefresh();
     });
 
     const unsubKoboSynced = api.onKoboProgressSynced(({ deviceName, result }) => {
-      refreshLibrary();
+      scheduleLibraryRefresh();
       if (result.updatedNovels.length > 0) {
         pushToast(
           'success',
-          translate(settings?.language || 'en', 'toast.autoSyncedKobo', { device: deviceName }),
+          translate(languageRef.current, 'toast.autoSyncedKobo', { device: deviceName }),
           result.updatedNovels
             .map((u) => `${u.title}: ${u.newChapter} (${u.newPercent}%)`)
             .slice(0, 3)
@@ -337,6 +502,8 @@ export const App: React.FC = () => {
 
     return () => {
       mounted = false;
+      if (libraryRefreshTimerRef.current) clearTimeout(libraryRefreshTimerRef.current);
+      if (bookmeterRefreshTimerRef.current) clearTimeout(bookmeterRefreshTimerRef.current);
       unsubProgress();
       unsubLib();
       unsubKobo();
@@ -346,10 +513,22 @@ export const App: React.FC = () => {
       window.removeEventListener('app:openSettings', onSettingsEvent);
       window.removeEventListener('app:openKobo', onKoboEvent);
     };
-  }, [api, refreshLibrary, refreshCovers, refreshBookmeter, pushToast, pruneFinishedTasks]);
+  }, [
+    api,
+    scheduleLibraryRefresh,
+    refreshCovers,
+    scheduleBookmeterRefresh,
+    pushToast,
+    pruneFinishedTasks,
+  ]);
 
   useEffect(() => {
     const theme = settings?.theme || 'system';
+    try {
+      window.localStorage.setItem('syosetu2epub:theme', theme);
+    } catch {
+      // ignore storage errors
+    }
     const apply = () => {
       if (theme === 'system') {
         const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -364,6 +543,78 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener('change', apply);
   }, [settings?.theme]);
 
+  const selectedNovelSummary = useMemo(
+    () => (selectedCode ? novels.find((n) => n.seriesCode === selectedCode) || null : null),
+    [novels, selectedCode]
+  );
+
+  // Fetch full novel record (including chapters[]) on demand when opening the detail drawer
+  useEffect(() => {
+    if (!selectedCode) {
+      setSelectedNovelDetail(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getNovel(selectedCode)
+      .then((full) => {
+        if (!cancelled && full) {
+          setSelectedNovelDetail(full);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [api, selectedCode, selectedNovelSummary?.updatedAt]);
+
+  const readerNovelSummary = useMemo(
+    () => (readerState ? novels.find((n) => n.seriesCode === readerState.seriesCode) || null : null),
+    [novels, readerState]
+  );
+
+  // Fetch full novel record (including chapters[]) on demand when opening the reader modal
+  useEffect(() => {
+    if (!readerState) {
+      setReaderNovelDetail(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getNovel(readerState.seriesCode)
+      .then((full) => {
+        if (!cancelled && full) {
+          setReaderNovelDetail(full);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [api, readerState?.seriesCode, readerNovelSummary?.updatedAt]);
+
+  const selectedNovel = useMemo(() => {
+    if (!selectedNovelSummary) return null;
+    if (selectedNovelDetail && selectedNovelDetail.seriesCode === selectedNovelSummary.seriesCode) {
+      return {
+        ...selectedNovelSummary,
+        chapters: selectedNovelDetail.chapters,
+      };
+    }
+    return selectedNovelSummary;
+  }, [selectedNovelSummary, selectedNovelDetail]);
+
+  const readerNovel = useMemo(() => {
+    if (!readerNovelSummary) return null;
+    if (readerNovelDetail && readerNovelDetail.seriesCode === readerNovelSummary.seriesCode) {
+      return {
+        ...readerNovelSummary,
+        chapters: readerNovelDetail.chapters,
+      };
+    }
+    return readerNovelSummary;
+  }, [readerNovelSummary, readerNovelDetail]);
+
   const ownedCodes = useMemo(() => new Set(novels.map((n) => n.seriesCode)), [novels]);
   const bookmeterShelfById = useMemo(() => {
     const map = new Map<string, BookmeterShelf>();
@@ -373,11 +624,38 @@ export const App: React.FC = () => {
     return map;
   }, [bookmeterBooks]);
 
+  // Precompute normalized search strings once per library update instead of on every keystroke
+  const novelSearchIndex = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of novels) {
+      map.set(
+        n.seriesCode,
+        [n.title, n.customTitle || '', n.author, n.seriesCode, ...n.tags, ...n.shelves]
+          .join(' ')
+          .toLowerCase()
+      );
+    }
+    return map;
+  }, [novels]);
+
+  const bookmeterSearchIndex = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of bookmeterBooks) {
+      map.set(b.bookId, [b.title, b.author, b.bookId, b.review || ''].join(' ').toLowerCase());
+    }
+    return map;
+  }, [bookmeterBooks]);
+
+  const totalCachedChapters = useMemo(
+    () => novels.reduce((sum, n) => sum + n.cachedChapters, 0),
+    [novels]
+  );
+
   const isSharedShelfFilter = SHARED_SHELF_FILTERS.has(activeFilter);
 
   const filteredNovels = useMemo(() => {
     if (isSharedShelfFilter && sourceFilter === 'bookmeter') return [];
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     const filtered = novels.filter((n) => {
       const canonical = getNovelCanonicalShelf(n);
       if (activeFilter === 'reading' && canonical !== 'reading') return false;
@@ -399,27 +677,18 @@ export const App: React.FC = () => {
       }
 
       if (q) {
-        const haystack = [
-          n.title,
-          n.customTitle || '',
-          n.author,
-          n.seriesCode,
-          ...n.tags,
-          ...n.shelves,
-        ]
-          .join(' ')
-          .toLowerCase();
+        const haystack = novelSearchIndex.get(n.seriesCode) || '';
         if (!haystack.includes(q)) return false;
       }
       return true;
     });
 
-    return [...filtered].sort((a, b) => {
+    return filtered.sort((a, b) => {
       switch (sortKey) {
         case 'title':
-          return (a.customTitle || a.title).localeCompare(b.customTitle || b.title, 'ja');
+          return JA_COLLATOR.compare(a.customTitle || a.title, b.customTitle || b.title);
         case 'author':
-          return a.author.localeCompare(b.author, 'ja');
+          return JA_COLLATOR.compare(a.author, b.author);
         case 'progress':
           return b.readingPercent - a.readingPercent;
         case 'chapters':
@@ -431,30 +700,38 @@ export const App: React.FC = () => {
           return b.updatedAt.localeCompare(a.updatedAt);
       }
     });
-  }, [novels, activeFilter, sourceFilter, isSharedShelfFilter, searchQuery, sortKey]);
+  }, [
+    novels,
+    novelSearchIndex,
+    activeFilter,
+    sourceFilter,
+    isSharedShelfFilter,
+    deferredSearchQuery,
+    sortKey,
+  ]);
 
   const filteredBookmeterBooks = useMemo(() => {
     if (!isSharedShelfFilter) return [];
     if (sourceFilter === 'syosetu') return [];
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     const filtered = bookmeterBooks.filter((b) => {
       if (activeFilter === 'reading' && b.shelf !== 'reading') return false;
       if (activeFilter === 'completed' && b.shelf !== 'read') return false;
       if (activeFilter === 'stacked' && b.shelf !== 'stacked') return false;
       if (activeFilter === 'wish' && b.shelf !== 'wish') return false;
       if (q) {
-        const haystack = [b.title, b.author, b.bookId, b.review || ''].join(' ').toLowerCase();
+        const haystack = bookmeterSearchIndex.get(b.bookId) || '';
         if (!haystack.includes(q)) return false;
       }
       return true;
     });
 
-    return [...filtered].sort((a, b) => {
+    return filtered.sort((a, b) => {
       switch (sortKey) {
         case 'title':
-          return a.title.localeCompare(b.title, 'ja');
+          return JA_COLLATOR.compare(a.title, b.title);
         case 'author':
-          return a.author.localeCompare(b.author, 'ja');
+          return JA_COLLATOR.compare(a.author, b.author);
         case 'chapters':
           return (b.pageCount || 0) - (a.pageCount || 0);
         case 'updated':
@@ -462,19 +739,56 @@ export const App: React.FC = () => {
           return (b.syncedAt || '').localeCompare(a.syncedAt || '');
       }
     });
-  }, [bookmeterBooks, activeFilter, sourceFilter, isSharedShelfFilter, searchQuery, sortKey]);
-
-  const selectedNovel = useMemo(
-    () => novels.find((n) => n.seriesCode === selectedCode) || null,
-    [novels, selectedCode]
-  );
+  }, [
+    bookmeterBooks,
+    bookmeterSearchIndex,
+    activeFilter,
+    sourceFilter,
+    isSharedShelfFilter,
+    deferredSearchQuery,
+    sortKey,
+  ]);
 
   const selectedBookmeterBook = useMemo(
-    () => bookmeterBooks.find((b) => b.bookId === selectedBookmeterId) || null,
+    () =>
+      selectedBookmeterId
+        ? bookmeterBooks.find((b) => b.bookId === selectedBookmeterId) || null
+        : null,
     [bookmeterBooks, selectedBookmeterId]
   );
 
-  const handleCheckAllUpdates = async () => {
+  const handleSelectFilter = useCallback((f: NavFilter) => {
+    setActiveFilter(f);
+    if (f === 'discover' || f === 'recommendations' || f === 'activity') {
+      setVisitedExploreViews((prev) => (prev[f] ? prev : { ...prev, [f]: true }));
+      setSelectedCode(null);
+      setSelectedBookmeterId(null);
+    }
+  }, []);
+
+  const handleSelectNovel = useCallback((code: string) => {
+    setSelectedBookmeterId(null);
+    setSelectedCode(code);
+  }, []);
+
+  const handleSelectBookmeter = useCallback((bookId: string) => {
+    setSelectedCode(null);
+    setSelectedBookmeterId(bookId);
+  }, []);
+
+  const handleOpenInLibrary = useCallback((code: string) => {
+    setActiveFilter('all');
+    setSelectedBookmeterId(null);
+    setSelectedCode(code);
+  }, []);
+
+  const handleOpenAddModal = useCallback(() => setShowAddModal(true), []);
+  const handleOpenKoboModal = useCallback(() => setShowKoboModal(true), []);
+  const handleOpenBookmeterModal = useCallback(() => setShowBookmeterModal(true), []);
+  const handleOpenSettingsModal = useCallback(() => setShowSettingsModal(true), []);
+  const handleOpenExternal = useCallback((u: string) => api.openExternalUrl(u), [api]);
+
+  const handleCheckAllUpdates = useCallback(async () => {
     if (novels.length === 0) return;
     setIsCheckingUpdates(true);
     try {
@@ -498,87 +812,96 @@ export const App: React.FC = () => {
     } finally {
       setIsCheckingUpdates(false);
     }
-  };
+  }, [novels.length, api, refreshLibrary, pushToast, t]);
 
-  const handleAddNovel = async (req: AddNovelRequest) => {
-    try {
-      const added = await api.addNovel(req);
-      await refreshLibrary();
-      if (req.downloadMode === 'metadata_only') {
-        setActiveFilter('all');
-        setSelectedBookmeterId(null);
-        setSelectedCode(added.seriesCode);
+  const handleAddNovel = useCallback(
+    async (req: AddNovelRequest) => {
+      try {
+        const added = await api.addNovel(req);
+        applyNovelUpdate(added);
+        if (req.downloadMode === 'metadata_only') {
+          setActiveFilter('all');
+          setSelectedBookmeterId(null);
+          setSelectedCode(added.seriesCode);
+        }
+        pushToast(
+          'success',
+          req.downloadMode === 'metadata_only' ? t('toast.novelSaved') : t('toast.novelReady'),
+          `${added.customTitle || added.title}`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (req.downloadMode === 'metadata_only') {
+          throw err;
+        }
+        if (msg !== 'Cancelled') {
+          pushToast('error', t('toast.downloadFailed'), msg);
+        } else {
+          pushToast('info', t('toast.downloadCancelled'));
+        }
       }
-      pushToast(
-        'success',
-        req.downloadMode === 'metadata_only' ? t('toast.novelSaved') : t('toast.novelReady'),
-        `${added.customTitle || added.title}`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (req.downloadMode === 'metadata_only') {
-        throw err;
-      }
-      if (msg !== 'Cancelled') {
-        pushToast('error', t('toast.downloadFailed'), msg);
-      } else {
-        pushToast('info', t('toast.downloadCancelled'));
-      }
-    }
-  };
+    },
+    [api, applyNovelUpdate, pushToast, t]
+  );
 
-  const handleQuickAddFromDiscover = async (
-    item: DiscoverNovelItem,
-    mode: 'metadata_only' | 'all'
-  ) => {
-    try {
-      const added = await api.addNovel({
-        urlOrCode: item.url,
-        sourceSiteHint: item.sourceSite,
-        downloadMode: mode,
-        initialReadingStatus: mode === 'metadata_only' ? 'wish' : 'stacked',
-      });
-      if (item.tags.length > 0) {
-        await api.updateNovelMeta(added.seriesCode, {
-          tags: Array.from(new Set([...added.tags, ...item.tags])),
+  const handleQuickAddFromDiscover = useCallback(
+    async (item: DiscoverNovelItem, mode: 'metadata_only' | 'all') => {
+      try {
+        let added = await api.addNovel({
+          urlOrCode: item.url,
+          sourceSiteHint: item.sourceSite,
+          downloadMode: mode,
+          initialReadingStatus: mode === 'metadata_only' ? 'wish' : 'stacked',
         });
+        if (item.tags.length > 0) {
+          added = await api.updateNovelMeta(added.seriesCode, {
+            tags: Array.from(new Set([...added.tags, ...item.tags])),
+          });
+        }
+        applyNovelUpdate(added);
+        pushToast(
+          'success',
+          mode === 'metadata_only' ? t('toast.novelSaved') : t('toast.novelReady'),
+          item.title
+        );
+      } catch (err) {
+        pushToast('error', t('toast.downloadFailed'), err instanceof Error ? err.message : String(err));
       }
-      await refreshLibrary();
-      pushToast(
-        'success',
-        mode === 'metadata_only' ? t('toast.novelSaved') : t('toast.novelReady'),
-        item.title
-      );
-    } catch (err) {
-      pushToast('error', t('toast.downloadFailed'), err instanceof Error ? err.message : String(err));
-    }
-  };
+    },
+    [api, applyNovelUpdate, pushToast, t]
+  );
 
-  const handleSyncBookmeter = async (userId?: string) => {
-    setIsSyncingBookmeter(true);
-    try {
-      const res = await trackRequest(
-        {
-          kind: 'bookmeter',
-          title: t('bm.syncNow'),
-          detail: t('bm.syncing'),
-          successDetail: (r) => t('toast.bmSynced', { count: r.totalSynced }),
-        },
-        () => api.syncBookmeter(userId)
-      );
-      await refreshBookmeter();
-      const cfg = await api.getSettings();
-      setSettings(cfg);
-      pushToast('success', t('toast.bmSynced', { count: res.totalSynced }));
-    } catch (err) {
-      pushToast('error', t('toast.bmSyncFailed'), err instanceof Error ? err.message : String(err));
-      throw err;
-    } finally {
-      setIsSyncingBookmeter(false);
-    }
-  };
+  const handleSyncBookmeter = useCallback(
+    async (userId?: string) => {
+      setIsSyncingBookmeter(true);
+      try {
+        const res = await trackRequest(
+          {
+            kind: 'bookmeter',
+            title: t('bm.syncNow'),
+            detail: t('bm.syncing'),
+            successDetail: (r) => t('toast.bmSynced', { count: r.totalSynced }),
+          },
+          () => api.syncBookmeter(userId)
+        );
+        const cfg = await api.getSettings();
+        setSettings(cfg);
+        pushToast('success', t('toast.bmSynced', { count: res.totalSynced }));
+      } catch (err) {
+        pushToast('error', t('toast.bmSyncFailed'), err instanceof Error ? err.message : String(err));
+        throw err;
+      } finally {
+        setIsSyncingBookmeter(false);
+      }
+    },
+    [api, trackRequest, pushToast, t]
+  );
 
-  const handleSignInBookmeter = async () => {
+  const handleQuickSyncBookmeter = useCallback(() => {
+    handleSyncBookmeter().catch(() => {});
+  }, [handleSyncBookmeter]);
+
+  const handleSignInBookmeter = useCallback(async () => {
     const status = await api.signInBookmeter();
     setBookmeterStatus(status);
     await refreshBookmeter();
@@ -587,168 +910,177 @@ export const App: React.FC = () => {
     if (status.isSignedIn) {
       pushToast('success', t('toast.bmSignedIn'), status.userName || status.userId);
     }
-  };
+  }, [api, refreshBookmeter, pushToast, t]);
 
-  const handleSignOutBookmeter = async () => {
+  const handleSignOutBookmeter = useCallback(async () => {
     const status = await api.signOutBookmeter();
     setBookmeterStatus(status);
     pushToast('info', t('toast.bmSignedOut'));
-  };
+  }, [api, pushToast, t]);
 
-  const handleSetBookmeterShelf = async (
-    book: BookmeterSearchItem | BookmeterBook,
-    shelf: BookmeterShelf,
-    review?: string
-  ) => {
-    try {
-      let res = await trackRequest(
-        {
-          kind: 'bookmeter',
-          title: book.title,
-          detail: t('toast.bmShelfUpdated'),
-          successDetail: (r) => r.message,
-        },
-        () => api.setBookmeterBookShelf(book, shelf, review)
-      );
-      await refreshBookmeter();
+  const handleSetBookmeterShelf = useCallback(
+    async (book: BookmeterSearchItem | BookmeterBook, shelf: BookmeterShelf, review?: string) => {
+      try {
+        let res = await trackRequest(
+          {
+            kind: 'bookmeter',
+            title: book.title,
+            detail: t('toast.bmShelfUpdated'),
+            successDetail: (r) => r.message,
+          },
+          () => api.setBookmeterBookShelf(book, shelf, review)
+        );
 
-      if (res.requiresSignIn) {
-        pushToast('info', t('toast.bmSignInRequired'));
-        const status = await api.signInBookmeter();
-        setBookmeterStatus(status);
-        const cfg = await api.getSettings();
-        setSettings(cfg);
-        if (status.isSignedIn) {
-          res = await trackRequest(
-            {
-              kind: 'bookmeter',
-              title: book.title,
-              detail: t('toast.bmShelfUpdated'),
-              successDetail: (r) => r.message,
-            },
-            () => api.setBookmeterBookShelf(book, shelf, review)
-          );
-          await refreshBookmeter();
+        if (res.requiresSignIn) {
+          pushToast('info', t('toast.bmSignInRequired'));
+          const status = await api.signInBookmeter();
+          setBookmeterStatus(status);
+          const cfg = await api.getSettings();
+          setSettings(cfg);
+          if (status.isSignedIn) {
+            res = await trackRequest(
+              {
+                kind: 'bookmeter',
+                title: book.title,
+                detail: t('toast.bmShelfUpdated'),
+                successDetail: (r) => r.message,
+              },
+              () => api.setBookmeterBookShelf(book, shelf, review)
+            );
+          }
         }
+
+        pushToast(res.syncedToRemote ? 'success' : 'info', t('toast.bmShelfUpdated'), res.message);
+      } catch (err) {
+        pushToast('error', t('toast.bmSyncFailed'), err instanceof Error ? err.message : String(err));
       }
+    },
+    [api, trackRequest, pushToast, t]
+  );
 
-      pushToast(res.syncedToRemote ? 'success' : 'info', t('toast.bmShelfUpdated'), res.message);
-    } catch (err) {
-      pushToast('error', t('toast.bmSyncFailed'), err instanceof Error ? err.message : String(err));
-    }
-  };
+  const handleRemoveBookmeterBook = useCallback(
+    async (bookId: string) => {
+      await api.removeBookmeterBook(bookId);
+      setSelectedBookmeterId((prev) => (prev === bookId ? null : prev));
+      pushToast('info', t('toast.bmRemoved'));
+    },
+    [api, pushToast, t]
+  );
 
-  const handleRemoveBookmeterBook = async (bookId: string) => {
-    await api.removeBookmeterBook(bookId);
-    if (selectedBookmeterId === bookId) setSelectedBookmeterId(null);
-    await refreshBookmeter();
-    pushToast('info', t('toast.bmRemoved'));
-  };
-
-  const handleContinueDownload = async (
-    seriesCode: string,
-    mode: 'all_new' | 'more_n' | 'range',
-    opts?: { moreCount?: number; minChapter?: number; maxChapter?: number }
-  ) => {
-    try {
-      const updated = await api.continueDownload({
-        seriesCode,
-        mode,
-        moreCount: opts?.moreCount,
-        minChapter: opts?.minChapter,
-        maxChapter: opts?.maxChapter,
-      });
-      await refreshLibrary();
-      pushToast(
-        'success',
-        t('toast.downloadComplete'),
-        `${updated.customTitle || updated.title} (${updated.cachedChapters})`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg !== 'Cancelled') {
-        pushToast('error', t('toast.downloadFailed'), msg);
-      } else {
-        pushToast('info', t('toast.downloadCancelled'));
-      }
-    }
-  };
-
-  const handleSendBooksToKobo = async (
-    seriesCodes: string[],
-    mountPath: string,
-    format?: ExportFormat
-  ) => {
-    try {
-      const res = await trackRequest(
-        {
-          kind: 'kobo',
-          title: t('koboModal.sendSection'),
-          detail: t('batch.selected', { count: seriesCodes.length }),
-          seriesCode: seriesCodes.length === 1 ? seriesCodes[0] : undefined,
-          successDetail: (r) => t('toast.sentKobo', { count: r.sent.length }),
-        },
-        () => api.sendToKobo(seriesCodes, mountPath, format)
-      );
-      await refreshLibrary();
-      if (res.sent.length > 0) {
-        pushToast('success', t('toast.sentKobo', { count: res.sent.length }), t('toast.ejectReminder'));
-      }
-      if (res.errors.length > 0) {
-        pushToast('error', t('toast.koboTransferFailed'), res.errors[0].error);
-      }
-    } catch (err) {
-      pushToast('error', t('toast.koboTransferFailed'), err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleEjectKobo = async (mountPath: string) => {
-    const res = await api.ejectKobo(mountPath);
-    const devs = await api.detectKoboDevices();
-    setKoboDevices(devs);
-    pushToast(res.success ? 'success' : 'error', res.success ? t('toast.koboEjected') : t('toast.ejectFailed'), res.message);
-  };
-
-  const handleSyncKoboProgress = async (mountPath: string) => {
-    setIsSyncingKobo(true);
-    try {
-      const res = await trackRequest(
-        {
-          kind: 'kobo',
-          title: t('kobo.syncProgress'),
-          detail: t('kobo.syncing'),
-          successDetail: (r) =>
-            r.updatedNovels.length > 0
-              ? t('toast.syncedProgress', { count: r.updatedNovels.length })
-              : t('toast.progressUpToDate'),
-        },
-        () => api.syncProgressFromKobo(mountPath)
-      );
-      await refreshLibrary();
-      if (res.updatedNovels.length > 0) {
+  const handleContinueDownload = useCallback(
+    async (
+      seriesCode: string,
+      mode: 'all_new' | 'more_n' | 'range',
+      opts?: { moreCount?: number; minChapter?: number; maxChapter?: number }
+    ) => {
+      try {
+        const updated = await api.continueDownload({
+          seriesCode,
+          mode,
+          moreCount: opts?.moreCount,
+          minChapter: opts?.minChapter,
+          maxChapter: opts?.maxChapter,
+        });
+        applyNovelUpdate(updated);
         pushToast(
           'success',
-          t('toast.syncedProgress', { count: res.updatedNovels.length }),
-          res.updatedNovels
-            .map((u) => `${u.title}: ${t('card.chapterShort', { current: u.newChapter })} (${u.newPercent}%)`)
-            .slice(0, 3)
-            .join(', ')
+          t('toast.downloadComplete'),
+          `${updated.customTitle || updated.title} (${updated.cachedChapters})`
         );
-      } else {
-        pushToast(
-          'info',
-          t('toast.progressUpToDate'),
-          t('toast.matchedKoboBooks', { matched: res.matchedBooks, total: res.totalBooksOnKobo })
-        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg !== 'Cancelled') {
+          pushToast('error', t('toast.downloadFailed'), msg);
+        } else {
+          pushToast('info', t('toast.downloadCancelled'));
+        }
       }
-    } catch (err) {
-      pushToast('error', t('toast.progressSyncFailed'), err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsSyncingKobo(false);
-    }
-  };
+    },
+    [api, applyNovelUpdate, pushToast, t]
+  );
 
-  const handleImportCli = async () => {
+  const handleSendBooksToKobo = useCallback(
+    async (seriesCodes: string[], mountPath: string, format?: ExportFormat) => {
+      try {
+        const res = await trackRequest(
+          {
+            kind: 'kobo',
+            title: t('koboModal.sendSection'),
+            detail: t('batch.selected', { count: seriesCodes.length }),
+            seriesCode: seriesCodes.length === 1 ? seriesCodes[0] : undefined,
+            successDetail: (r) => t('toast.sentKobo', { count: r.sent.length }),
+          },
+          () => api.sendToKobo(seriesCodes, mountPath, format)
+        );
+        if (res.sent.length > 0) {
+          pushToast('success', t('toast.sentKobo', { count: res.sent.length }), t('toast.ejectReminder'));
+        }
+        if (res.errors.length > 0) {
+          pushToast('error', t('toast.koboTransferFailed'), res.errors[0].error);
+        }
+      } catch (err) {
+        pushToast('error', t('toast.koboTransferFailed'), err instanceof Error ? err.message : String(err));
+      }
+    },
+    [api, trackRequest, pushToast, t]
+  );
+
+  const handleEjectKobo = useCallback(
+    async (mountPath: string) => {
+      const res = await api.ejectKobo(mountPath);
+      const devs = await api.detectKoboDevices();
+      setKoboDevices(devs);
+      pushToast(
+        res.success ? 'success' : 'error',
+        res.success ? t('toast.koboEjected') : t('toast.ejectFailed'),
+        res.message
+      );
+    },
+    [api, pushToast, t]
+  );
+
+  const handleSyncKoboProgress = useCallback(
+    async (mountPath: string) => {
+      setIsSyncingKobo(true);
+      try {
+        const res = await trackRequest(
+          {
+            kind: 'kobo',
+            title: t('kobo.syncProgress'),
+            detail: t('kobo.syncing'),
+            successDetail: (r) =>
+              r.updatedNovels.length > 0
+                ? t('toast.syncedProgress', { count: r.updatedNovels.length })
+                : t('toast.progressUpToDate'),
+          },
+          () => api.syncProgressFromKobo(mountPath)
+        );
+        if (res.updatedNovels.length > 0) {
+          pushToast(
+            'success',
+            t('toast.syncedProgress', { count: res.updatedNovels.length }),
+            res.updatedNovels
+              .map((u) => `${u.title}: ${t('card.chapterShort', { current: u.newChapter })} (${u.newPercent}%)`)
+              .slice(0, 3)
+              .join(', ')
+          );
+        } else {
+          pushToast(
+            'info',
+            t('toast.progressUpToDate'),
+            t('toast.matchedKoboBooks', { matched: res.matchedBooks, total: res.totalBooksOnKobo })
+          );
+        }
+      } catch (err) {
+        pushToast('error', t('toast.progressSyncFailed'), err instanceof Error ? err.message : String(err));
+      } finally {
+        setIsSyncingKobo(false);
+      }
+    },
+    [api, trackRequest, pushToast, t]
+  );
+
+  const handleImportCli = useCallback(async () => {
     try {
       const res = await trackRequest(
         {
@@ -761,7 +1093,6 @@ export const App: React.FC = () => {
         },
         () => api.importLegacyCliLibrary()
       );
-      await refreshLibrary();
       if (res.importedCount > 0) {
         pushToast('success', t('toast.cliImported', { count: res.importedCount }));
       } else if (res.skippedCount > 0) {
@@ -770,16 +1101,16 @@ export const App: React.FC = () => {
     } catch (err) {
       pushToast('error', t('toast.updateCheckFailed'), err instanceof Error ? err.message : String(err));
     }
-  };
+  }, [api, trackRequest, pushToast, t]);
 
-  const toggleCheck = (code: string) => {
+  const toggleCheck = useCallback((code: string) => {
     setCheckedCodes((prev) => {
       const next = new Set(prev);
       if (next.has(code)) next.delete(code);
       else next.add(code);
       return next;
     });
-  };
+  }, []);
 
   const activityTaskList = useMemo(() => Object.values(activityTasks), [activityTasks]);
   const activeActivityCount = useMemo(
@@ -798,6 +1129,16 @@ export const App: React.FC = () => {
   const totalDisplayed = filteredNovels.length + filteredBookmeterBooks.length;
   const totalLibraryItems = novels.length + bookmeterBooks.length;
 
+  const isSelectedNovelDownloading = useMemo(() => {
+    if (!selectedNovel) return false;
+    return activityTaskList.some(
+      (task) =>
+        task.status === 'running' &&
+        task.seriesCode === selectedNovel.seriesCode &&
+        (task.kind === 'download' || task.kind === 'build')
+    );
+  }, [activityTaskList, selectedNovel]);
+
   return (
     <I18nProvider language={language} onChangeLanguage={handleLanguageChange}>
       <div className="app-shell">
@@ -806,25 +1147,17 @@ export const App: React.FC = () => {
           bookmeterBooks={bookmeterBooks}
           bookmeterStatus={bookmeterStatus}
           activeFilter={activeFilter}
-          onSelectFilter={(f) => {
-            setActiveFilter(f);
-            if (f === 'discover' || f === 'recommendations' || f === 'activity') {
-              setSelectedCode(null);
-              setSelectedBookmeterId(null);
-            }
-          }}
+          onSelectFilter={handleSelectFilter}
           activeActivityCount={activeActivityCount}
           koboDevices={koboDevices}
-          onOpenKobo={() => setShowKoboModal(true)}
+          onOpenKobo={handleOpenKoboModal}
           onQuickSyncKoboProgress={handleSyncKoboProgress}
           isSyncingKobo={isSyncingKobo}
           onQuickEjectKobo={handleEjectKobo}
-          onOpenBookmeter={() => setShowBookmeterModal(true)}
-          onQuickSyncBookmeter={() => {
-            handleSyncBookmeter().catch(() => {});
-          }}
+          onOpenBookmeter={handleOpenBookmeterModal}
+          onQuickSyncBookmeter={handleQuickSyncBookmeter}
           isSyncingBookmeter={isSyncingBookmeter}
-          onOpenSettings={() => setShowSettingsModal(true)}
+          onOpenSettings={handleOpenSettingsModal}
           isMac={platform === 'darwin'}
         />
 
@@ -838,252 +1171,260 @@ export const App: React.FC = () => {
             onViewModeChange={setViewMode}
             isCheckingUpdates={isCheckingUpdates}
             onCheckAllUpdates={handleCheckAllUpdates}
-            onOpenAddModal={() => setShowAddModal(true)}
+            onOpenAddModal={handleOpenAddModal}
             isDiscoverView={isExploreView}
             activeTheme={settings?.theme || 'system'}
             onChangeTheme={handleThemeChange}
           />
 
           <div className="workspace-body">
-            {isActivityView ? (
-              <ActivityPage
-                tasks={activityTaskList}
-                ownedCodes={ownedCodes}
-                onCancelDownload={(code) => api.cancelDownload(code)}
-                onOpenInLibrary={(code) => {
-                  setActiveFilter('all');
-                  setSelectedBookmeterId(null);
-                  setSelectedCode(code);
-                }}
-                onDismissTask={(id) =>
-                  setActivityTasks((prev) => {
-                    const next = { ...prev };
-                    delete next[id];
-                    return next;
-                  })
-                }
-                onClearFinished={() =>
-                  setActivityTasks((prev) => {
-                    const next: Record<string, ActivityTask> = {};
-                    for (const [id, task] of Object.entries(prev)) {
-                      if (task.status === 'running') next[id] = task;
+            {/* Cached Activity View (mounted lazily on first visit, hidden via content-visibility) */}
+            {visitedExploreViews.activity && (
+              <div
+                className={`view-pane-host ${isActivityView ? '' : 'is-view-hidden'}`}
+                aria-hidden={!isActivityView}
+                {...(!isActivityView ? ({ inert: '' } as any) : {})}
+              >
+                <Suspense fallback={<ViewSuspenseFallback />}>
+                  <ActivityPage
+                    tasks={activityTaskList}
+                    ownedCodes={ownedCodes}
+                    onCancelDownload={(code) => api.cancelDownload(code)}
+                    onOpenInLibrary={handleOpenInLibrary}
+                    onDismissTask={(id) =>
+                      setActivityTasks((prev) => {
+                        const next = { ...prev };
+                        delete next[id];
+                        return next;
+                      })
                     }
-                    return next;
-                  })
-                }
-              />
-            ) : isRecommendationsView ? (
-              <RecommendationsPage
-                ownedCodes={ownedCodes}
-                bookmeterShelfById={bookmeterShelfById}
-                onLoadBookRecommendations={(req) => api.getBookRecommendations(req)}
-                onResolveBookmeterBook={(title, author) => api.resolveBookmeterBook(title, author)}
-                onSetBookmeterShelf={(book, shelf) => handleSetBookmeterShelf(book, shelf)}
-                onLoadSyosetuRecommendations={(req) => api.getPersonalizedRecommendations(req)}
-                onQuickAddSyosetu={handleQuickAddFromDiscover}
-                onOpenInLibrary={(code) => {
-                  setActiveFilter('all');
-                  setSelectedBookmeterId(null);
-                  setSelectedCode(code);
-                }}
-                onOpenExternal={(u) => api.openExternalUrl(u)}
-              />
-            ) : isDiscoverView ? (
-              <DiscoverPage
-                ownedCodes={ownedCodes}
-                bookmeterShelfById={bookmeterShelfById}
-                onSearch={(q) => api.discoverSearch(q)}
-                onQuickAdd={handleQuickAddFromDiscover}
-                onOpenInLibrary={(code) => {
-                  setActiveFilter('all');
-                  setSelectedBookmeterId(null);
-                  setSelectedCode(code);
-                }}
-                onSearchBookmeter={(kw, p) => api.searchBookmeter(kw, p)}
-                onSetBookmeterShelf={(book, shelf) => handleSetBookmeterShelf(book, shelf)}
-                onOpenExternal={(u) => api.openExternalUrl(u)}
-              />
-            ) : (
-              <>
-                <main className="library-pane">
-                  <div className="library-header" style={{ flexWrap: 'wrap' }}>
-                    <div>
-                      <h1 className="library-heading">{heading}</h1>
-                      <div className="library-subtitle">
-                        {isSharedShelfFilter && bookmeterBooks.length > 0
-                          ? t('heading.statsCombined', {
-                              books: totalDisplayed,
-                              unit: totalDisplayed === 1 ? t('unit.book') : t('unit.books'),
-                              web: filteredNovels.length,
-                              bm: filteredBookmeterBooks.length,
-                            })
-                          : t('heading.stats', {
-                              books: filteredNovels.length,
-                              unit: filteredNovels.length === 1 ? t('unit.book') : t('unit.books'),
-                              chapters: novels
-                                .reduce((sum, n) => sum + n.cachedChapters, 0)
-                                .toLocaleString(),
-                            })}
-                      </div>
-                    </div>
+                    onClearFinished={() =>
+                      setActivityTasks((prev) => {
+                        const next: Record<string, ActivityTask> = {};
+                        for (const [id, task] of Object.entries(prev)) {
+                          if (task.status === 'running') next[id] = task;
+                        }
+                        return next;
+                      })
+                    }
+                  />
+                </Suspense>
+              </div>
+            )}
 
-                    {isSharedShelfFilter && (
-                      <div className="segmented" role="group" aria-label="Source filter">
+            {/* Cached Recommendations View */}
+            {visitedExploreViews.recommendations && (
+              <div
+                className={`view-pane-host ${isRecommendationsView ? '' : 'is-view-hidden'}`}
+                aria-hidden={!isRecommendationsView}
+                {...(!isRecommendationsView ? ({ inert: '' } as any) : {})}
+              >
+                <Suspense fallback={<ViewSuspenseFallback />}>
+                  <RecommendationsPage
+                    isActive={isRecommendationsView}
+                    ownedCodes={ownedCodes}
+                    bookmeterShelfById={bookmeterShelfById}
+                    onLoadBookRecommendations={(req) => api.getBookRecommendations(req)}
+                    onResolveBookmeterBook={(title, author) => api.resolveBookmeterBook(title, author)}
+                    onSetBookmeterShelf={handleSetBookmeterShelf}
+                    onLoadSyosetuRecommendations={(req) => api.getPersonalizedRecommendations(req)}
+                    onQuickAddSyosetu={handleQuickAddFromDiscover}
+                    onOpenInLibrary={handleOpenInLibrary}
+                    onOpenExternal={handleOpenExternal}
+                  />
+                </Suspense>
+              </div>
+            )}
+
+            {/* Cached Discover View */}
+            {visitedExploreViews.discover && (
+              <div
+                className={`view-pane-host ${isDiscoverView ? '' : 'is-view-hidden'}`}
+                aria-hidden={!isDiscoverView}
+                {...(!isDiscoverView ? ({ inert: '' } as any) : {})}
+              >
+                <Suspense fallback={<ViewSuspenseFallback />}>
+                  <DiscoverPage
+                    ownedCodes={ownedCodes}
+                    bookmeterShelfById={bookmeterShelfById}
+                    onSearch={(q) => api.discoverSearch(q)}
+                    onQuickAdd={handleQuickAddFromDiscover}
+                    onOpenInLibrary={handleOpenInLibrary}
+                    onSearchBookmeter={(kw, p) => api.searchBookmeter(kw, p)}
+                    onSetBookmeterShelf={handleSetBookmeterShelf}
+                    onOpenExternal={handleOpenExternal}
+                  />
+                </Suspense>
+              </div>
+            )}
+
+            {/* Primary Library View (kept mounted so returning from Explore views is instant) */}
+            <div
+              className={`view-pane-host ${!isExploreView ? '' : 'is-view-hidden'}`}
+              aria-hidden={isExploreView}
+              {...(isExploreView ? ({ inert: '' } as any) : {})}
+            >
+              <main className="library-pane">
+                <div className="library-header" style={{ flexWrap: 'wrap' }}>
+                  <div>
+                    <h1 className="library-heading">{heading}</h1>
+                    <div className="library-subtitle">
+                      {isSharedShelfFilter && bookmeterBooks.length > 0
+                        ? t('heading.statsCombined', {
+                            books: totalDisplayed,
+                            unit: totalDisplayed === 1 ? t('unit.book') : t('unit.books'),
+                            web: filteredNovels.length,
+                            bm: filteredBookmeterBooks.length,
+                          })
+                        : t('heading.stats', {
+                            books: filteredNovels.length,
+                            unit: filteredNovels.length === 1 ? t('unit.book') : t('unit.books'),
+                            chapters: totalCachedChapters.toLocaleString(),
+                          })}
+                    </div>
+                  </div>
+
+                  {isSharedShelfFilter && (
+                    <div className="segmented" role="group" aria-label="Source filter">
+                      <button
+                        type="button"
+                        id="source-filter-all"
+                        className={sourceFilter === 'all' ? 'active' : ''}
+                        onClick={() => setSourceFilter('all')}
+                      >
+                        {t('library.sourceAll')}
+                      </button>
+                      <button
+                        type="button"
+                        id="source-filter-web"
+                        className={sourceFilter === 'syosetu' ? 'active' : ''}
+                        onClick={() => setSourceFilter('syosetu')}
+                      >
+                        {t('library.sourceWeb')}
+                      </button>
+                      <button
+                        type="button"
+                        id="source-filter-bookmeter"
+                        className={sourceFilter === 'bookmeter' ? 'active' : ''}
+                        onClick={() => setSourceFilter('bookmeter')}
+                      >
+                        {t('library.sourceBookmeter')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {checkedCodes.size > 0 && (
+                  <div className="batch-bar">
+                    <strong>{t('batch.selected', { count: checkedCodes.size })}</strong>
+                    {koboDevices[0] && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-success"
+                        onClick={async () => {
+                          await handleSendBooksToKobo(
+                            Array.from(checkedCodes),
+                            koboDevices[0].mountPath
+                          );
+                          setCheckedCodes(new Set());
+                        }}
+                      >
+                        <Send size={13} />
+                        {t('batch.sendToKobo', { device: koboDevices[0].name })}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ marginLeft: 'auto' }}
+                      onClick={() => setCheckedCodes(new Set())}
+                    >
+                      <X size={13} />
+                      {t('batch.clear')}
+                    </button>
+                  </div>
+                )}
+
+                {totalDisplayed === 0 ? (
+                  <div className="empty-state">
+                    <div className="empty-icon">
+                      <BookPlus size={26} />
+                    </div>
+                    <h3>
+                      {totalLibraryItems === 0 ? t('empty.libraryTitle') : t('empty.noMatchTitle')}
+                    </h3>
+                    <p>{totalLibraryItems === 0 ? t('empty.libraryBody') : t('empty.noMatchBody')}</p>
+                    {totalLibraryItems === 0 && (
+                      <div className="row-gap" style={{ flexWrap: 'wrap', justifyContent: 'center' }}>
                         <button
                           type="button"
-                          id="source-filter-all"
-                          className={sourceFilter === 'all' ? 'active' : ''}
-                          onClick={() => setSourceFilter('all')}
+                          className="btn btn-primary"
+                          onClick={handleOpenAddModal}
                         >
-                          {t('library.sourceAll')}
+                          <BookPlus size={15} />
+                          {t('empty.addFirst')}
                         </button>
                         <button
                           type="button"
-                          id="source-filter-web"
-                          className={sourceFilter === 'syosetu' ? 'active' : ''}
-                          onClick={() => setSourceFilter('syosetu')}
+                          className="btn"
+                          onClick={handleOpenBookmeterModal}
                         >
-                          {t('library.sourceWeb')}
+                          <BookMarked size={15} />
+                          {t('empty.connectBookmeter')}
                         </button>
                         <button
                           type="button"
-                          id="source-filter-bookmeter"
-                          className={sourceFilter === 'bookmeter' ? 'active' : ''}
-                          onClick={() => setSourceFilter('bookmeter')}
+                          className="btn"
+                          onClick={() => handleSelectFilter('discover')}
                         >
-                          {t('library.sourceBookmeter')}
+                          <Compass size={15} />
+                          {t('empty.browseDiscover')}
+                        </button>
+                        <button type="button" className="btn" onClick={handleImportCli}>
+                          <FolderInput size={15} />
+                          {t('empty.importCli')}
                         </button>
                       </div>
                     )}
                   </div>
+                ) : viewMode === 'grid' ? (
+                  <BookGrid
+                    novels={filteredNovels}
+                    bookmeterBooks={filteredBookmeterBooks}
+                    coverMap={coverMap}
+                    selectedCode={selectedCode}
+                    selectedBookmeterId={selectedBookmeterId}
+                    checkedCodes={checkedCodes}
+                    onSelect={handleSelectNovel}
+                    onSelectBookmeter={handleSelectBookmeter}
+                    onToggleCheck={toggleCheck}
+                  />
+                ) : (
+                  <BookList
+                    novels={filteredNovels}
+                    bookmeterBooks={filteredBookmeterBooks}
+                    coverMap={coverMap}
+                    selectedCode={selectedCode}
+                    selectedBookmeterId={selectedBookmeterId}
+                    checkedCodes={checkedCodes}
+                    onSelect={handleSelectNovel}
+                    onSelectBookmeter={handleSelectBookmeter}
+                    onToggleCheck={toggleCheck}
+                  />
+                )}
+              </main>
 
-                  {checkedCodes.size > 0 && (
-                    <div className="batch-bar">
-                      <strong>{t('batch.selected', { count: checkedCodes.size })}</strong>
-                      {koboDevices[0] && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-success"
-                          onClick={async () => {
-                            await handleSendBooksToKobo(
-                              Array.from(checkedCodes),
-                              koboDevices[0].mountPath
-                            );
-                            setCheckedCodes(new Set());
-                          }}
-                        >
-                          <Send size={13} />
-                          {t('batch.sendToKobo', { device: koboDevices[0].name })}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        style={{ marginLeft: 'auto' }}
-                        onClick={() => setCheckedCodes(new Set())}
-                      >
-                        <X size={13} />
-                        {t('batch.clear')}
-                      </button>
-                    </div>
-                  )}
-
-                  {totalDisplayed === 0 ? (
-                    <div className="empty-state">
-                      <div className="empty-icon">
-                        <BookPlus size={26} />
-                      </div>
-                      <h3>
-                        {totalLibraryItems === 0 ? t('empty.libraryTitle') : t('empty.noMatchTitle')}
-                      </h3>
-                      <p>{totalLibraryItems === 0 ? t('empty.libraryBody') : t('empty.noMatchBody')}</p>
-                      {totalLibraryItems === 0 && (
-                        <div className="row-gap" style={{ flexWrap: 'wrap', justifyContent: 'center' }}>
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            onClick={() => setShowAddModal(true)}
-                          >
-                            <BookPlus size={15} />
-                            {t('empty.addFirst')}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => setShowBookmeterModal(true)}
-                          >
-                            <BookMarked size={15} />
-                            {t('empty.connectBookmeter')}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => setActiveFilter('discover')}
-                          >
-                            <Compass size={15} />
-                            {t('empty.browseDiscover')}
-                          </button>
-                          <button type="button" className="btn" onClick={handleImportCli}>
-                            <FolderInput size={15} />
-                            {t('empty.importCli')}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : viewMode === 'grid' ? (
-                    <BookGrid
-                      novels={filteredNovels}
-                      bookmeterBooks={filteredBookmeterBooks}
-                      coverMap={coverMap}
-                      selectedCode={selectedCode}
-                      selectedBookmeterId={selectedBookmeterId}
-                      checkedCodes={checkedCodes}
-                      onSelect={(code) => {
-                        setSelectedBookmeterId(null);
-                        setSelectedCode(code);
-                      }}
-                      onSelectBookmeter={(bookId) => {
-                        setSelectedCode(null);
-                        setSelectedBookmeterId(bookId);
-                      }}
-                      onToggleCheck={toggleCheck}
-                    />
-                  ) : (
-                    <BookList
-                      novels={filteredNovels}
-                      bookmeterBooks={filteredBookmeterBooks}
-                      coverMap={coverMap}
-                      selectedCode={selectedCode}
-                      selectedBookmeterId={selectedBookmeterId}
-                      checkedCodes={checkedCodes}
-                      onSelect={(code) => {
-                        setSelectedBookmeterId(null);
-                        setSelectedCode(code);
-                      }}
-                      onSelectBookmeter={(bookId) => {
-                        setSelectedCode(null);
-                        setSelectedBookmeterId(bookId);
-                      }}
-                      onToggleCheck={toggleCheck}
-                    />
-                  )}
-                </main>
-
-                {selectedNovel && (
+              {selectedNovel && (
+                <Suspense fallback={null}>
                   <BookDetailDrawer
                     novel={selectedNovel}
                     coverUrl={coverMap[selectedNovel.seriesCode]}
                     koboDevices={koboDevices}
-                    isDownloading={activityTaskList.some(
-                      (task) =>
-                        task.status === 'running' &&
-                        task.seriesCode === selectedNovel.seriesCode &&
-                        (task.kind === 'download' || task.kind === 'build')
-                    )}
+                    isDownloading={isSelectedNovelDownloading}
                     onClose={() => setSelectedCode(null)}
                     onUpdateMeta={async (code, patch) => {
-                      await api.updateNovelMeta(code, patch);
-                      await refreshLibrary();
+                      const updated = await api.updateNovelMeta(code, patch);
+                      applyNovelUpdate(updated);
                     }}
                     onContinueDownload={handleContinueDownload}
                     onCheckUpdates={async (code) => {
@@ -1101,7 +1442,6 @@ export const App: React.FC = () => {
                         },
                         () => api.checkNovelUpdates(code)
                       );
-                      await refreshLibrary();
                       if (res.error) {
                         pushToast('error', t('toast.updateCheckFailed'), res.error);
                       } else if (res.newChapters > 0) {
@@ -1113,7 +1453,7 @@ export const App: React.FC = () => {
                     onRebuild={async (code, fmt, range) => {
                       try {
                         const res = await api.rebuildEbook(code, fmt, range);
-                        await refreshLibrary();
+                        if (res.novel) applyNovelUpdate(res.novel);
                         pushToast('success', t('toast.rebuilt', { format: fmt.toUpperCase() }), res.outputPath);
                       } catch (err) {
                         pushToast('error', t('toast.downloadFailed'), err instanceof Error ? err.message : String(err));
@@ -1134,38 +1474,38 @@ export const App: React.FC = () => {
                     onPickCover={async (code) => {
                       const updated = await api.pickCoverImage(code);
                       if (updated) {
-                        await refreshLibrary();
+                        applyNovelUpdate(updated);
                         pushToast('success', t('toast.coverUpdated'), t('toast.coverRebuildHint'));
                       }
                     }}
                     onSetCoverDataUrl={async (code, dataUrl) => {
-                      await api.setCoverFromDataUrl(code, dataUrl);
-                      await refreshLibrary();
+                      const updated = await api.setCoverFromDataUrl(code, dataUrl);
+                      applyNovelUpdate(updated);
                       pushToast('success', t('toast.coverUpdated'));
                     }}
                     onSetCoverUrl={async (code, url) => {
                       try {
-                        await api.setCoverFromUrl(code, url);
-                        await refreshLibrary();
+                        const updated = await api.setCoverFromUrl(code, url);
+                        applyNovelUpdate(updated);
                         pushToast('success', t('toast.coverUpdated'));
                       } catch (err) {
                         pushToast('error', t('toast.downloadFailed'), err instanceof Error ? err.message : String(err));
                       }
                     }}
                     onRemoveCover={async (code) => {
-                      await api.removeCover(code);
-                      await refreshLibrary();
+                      const updated = await api.removeCover(code);
+                      applyNovelUpdate(updated);
                       pushToast('info', t('toast.coverRemoved'));
                     }}
                     onRevealFile={(p) => api.revealInFolder(p)}
-                    onOpenExternal={(u) => api.openExternalUrl(u)}
+                    onOpenExternal={handleOpenExternal}
                     onOpenReader={(code, chIdx) =>
                       setReaderState({ seriesCode: code, chapterIndex: chIdx })
                     }
                     onClearCache={async (code) => {
                       try {
-                        await api.clearNovelCache(code);
-                        await refreshLibrary();
+                        const updated = await api.clearNovelCache(code);
+                        applyNovelUpdate(updated);
                         pushToast('info', t('toast.cacheCleared'));
                       } catch (err) {
                         pushToast(
@@ -1178,142 +1518,142 @@ export const App: React.FC = () => {
                     onDelete={async (code, deleteFiles) => {
                       await api.deleteNovel(code, deleteFiles);
                       setSelectedCode(null);
-                      await refreshLibrary();
+                      setNovels((prev) => prev.filter((n) => n.seriesCode !== code));
                       pushToast('info', t('toast.bookRemoved'));
                     }}
                   />
-                )}
+                </Suspense>
+              )}
 
-                {selectedBookmeterBook && (
+              {selectedBookmeterBook && (
+                <Suspense fallback={null}>
                   <BookmeterDetailDrawer
                     book={selectedBookmeterBook}
                     isSignedIn={Boolean(bookmeterStatus?.isSignedIn)}
                     onClose={() => setSelectedBookmeterId(null)}
                     onUpdateShelf={handleSetBookmeterShelf}
                     onRemove={handleRemoveBookmeterBook}
-                    onOpenExternal={(u) => api.openExternalUrl(u)}
+                    onOpenExternal={handleOpenExternal}
                   />
-                )}
-              </>
-            )}
+                </Suspense>
+              )}
+            </div>
           </div>
         </div>
 
-        {showAddModal && settings && (
-          <AddNovelModal
-            settings={settings}
-            onClose={() => setShowAddModal(false)}
-            onPreview={(u, h) => api.previewNovel(u, h)}
-            onAdd={handleAddNovel}
-          />
-        )}
+        <Suspense fallback={null}>
+          {showAddModal && settings && (
+            <AddNovelModal
+              settings={settings}
+              onClose={() => setShowAddModal(false)}
+              onPreview={(u, h) => api.previewNovel(u, h)}
+              onAdd={handleAddNovel}
+            />
+          )}
 
-        {showBookmeterModal && settings && (
-          <BookmeterModal
-            status={bookmeterStatus}
-            autoSync={settings.bookmeterAutoSync}
-            isSyncing={isSyncingBookmeter}
-            onClose={() => setShowBookmeterModal(false)}
-            onSync={handleSyncBookmeter}
-            onSignIn={handleSignInBookmeter}
-            onSignOut={handleSignOutBookmeter}
-            onToggleAutoSync={async (enabled) => {
-              const updated = await api.updateSettings({ bookmeterAutoSync: enabled });
-              setSettings(updated);
-              await refreshBookmeter();
-            }}
-            onOpenExternal={(u) => api.openExternalUrl(u)}
-          />
-        )}
-
-        {showKoboModal && settings && (
-          <KoboModal
-            devices={koboDevices}
-            novels={novels}
-            settings={settings}
-            onClose={() => setShowKoboModal(false)}
-            onRescan={async () => {
-              const devs = await api.detectKoboDevices();
-              setKoboDevices(devs);
-            }}
-            onLoadKoboBooks={(m) => api.getKoboBooks(m)}
-            onSendBooks={handleSendBooksToKobo}
-            onSyncProgress={handleSyncKoboProgress}
-            onEject={handleEjectKobo}
-            onPickCustomMount={async () => {
-              const folder = await api.pickFolder(t('koboModal.selectManual'));
-              if (folder) {
-                const updated = await api.updateSettings({ koboCustomMountPath: folder });
+          {showBookmeterModal && settings && (
+            <BookmeterModal
+              status={bookmeterStatus}
+              autoSync={settings.bookmeterAutoSync}
+              isSyncing={isSyncingBookmeter}
+              onClose={() => setShowBookmeterModal(false)}
+              onSync={handleSyncBookmeter}
+              onSignIn={handleSignInBookmeter}
+              onSignOut={handleSignOutBookmeter}
+              onToggleAutoSync={async (enabled) => {
+                const updated = await api.updateSettings({ bookmeterAutoSync: enabled });
                 setSettings(updated);
+                await refreshBookmeter();
+              }}
+              onOpenExternal={handleOpenExternal}
+            />
+          )}
+
+          {showKoboModal && settings && (
+            <KoboModal
+              devices={koboDevices}
+              novels={novels}
+              settings={settings}
+              onClose={() => setShowKoboModal(false)}
+              onRescan={async () => {
                 const devs = await api.detectKoboDevices();
                 setKoboDevices(devs);
-              }
-            }}
-          />
-        )}
+              }}
+              onLoadKoboBooks={(m) => api.getKoboBooks(m)}
+              onSendBooks={handleSendBooksToKobo}
+              onSyncProgress={handleSyncKoboProgress}
+              onEject={handleEjectKobo}
+              onPickCustomMount={async () => {
+                const folder = await api.pickFolder(t('koboModal.selectManual'));
+                if (folder) {
+                  const updated = await api.updateSettings({ koboCustomMountPath: folder });
+                  setSettings(updated);
+                  const devs = await api.detectKoboDevices();
+                  setKoboDevices(devs);
+                }
+              }}
+            />
+          )}
 
-        {showSettingsModal && settings && (
-          <SettingsModal
-            settings={settings}
-            onClose={() => setShowSettingsModal(false)}
-            onSave={async (patch) => {
-              const updated = await api.updateSettings(patch);
-              setSettings(updated);
-              await refreshLibrary();
-              await refreshBookmeter();
-              pushToast('success', translate(updated.language, 'toast.settingsSaved'));
-            }}
-            onPickFolder={(title) => api.pickFolder(title)}
-            onImportCliLibrary={handleImportCli}
-            onExportBackup={async () => {
-              const res = await api.exportLibraryBackup();
-              if (res.outputPath) {
-                pushToast('success', t('toast.backupExported'), res.outputPath);
-              }
-            }}
-            onImportBackup={async () => {
-              try {
-                const res = await api.importLibraryBackup();
-                if (res.canceled) return;
-                await refreshLibrary();
-                await refreshBookmeter();
-                const novelsTotal = res.importedNovels + res.updatedNovels;
-                const bmTotal = res.importedBookmeter + res.updatedBookmeter;
-                pushToast(
-                  'success',
-                  t('toast.backupImported'),
-                  t('toast.backupImportDetail', { novels: novelsTotal, bookmeter: bmTotal })
-                );
-              } catch (err) {
-                pushToast(
-                  'error',
-                  t('toast.backupImportFailed'),
-                  err instanceof Error ? err.message : String(err)
-                );
-              }
-            }}
-            onOpenBookmeter={() => setShowBookmeterModal(true)}
-          />
-        )}
-
-        {readerState &&
-          (() => {
-            const target = novels.find((n) => n.seriesCode === readerState.seriesCode);
-            if (!target) return null;
-            return (
-              <ReaderModal
-                novel={target}
-                initialChapter={readerState.chapterIndex}
-                onClose={() => setReaderState(null)}
-                onLoadChapter={(c, idx) => api.getChapterContent(c, idx)}
-                onMarkReadThrough={async (c, idx) => {
-                  await api.updateNovelMeta(c, { currentChapter: idx });
+          {showSettingsModal && settings && (
+            <SettingsModal
+              settings={settings}
+              onClose={() => setShowSettingsModal(false)}
+              onSave={async (patch) => {
+                const prevDir = settings.libraryDir;
+                const updated = await api.updateSettings(patch);
+                setSettings(updated);
+                if (patch.libraryDir && patch.libraryDir !== prevDir) {
                   await refreshLibrary();
-                  pushToast('success', t('toast.markedRead', { chapter: idx }));
-                }}
-              />
-            );
-          })()}
+                  await refreshBookmeter();
+                }
+                pushToast('success', translate(updated.language, 'toast.settingsSaved'));
+              }}
+              onPickFolder={(title) => api.pickFolder(title)}
+              onImportCliLibrary={handleImportCli}
+              onExportBackup={async () => {
+                const res = await api.exportLibraryBackup();
+                if (res.outputPath) {
+                  pushToast('success', t('toast.backupExported'), res.outputPath);
+                }
+              }}
+              onImportBackup={async () => {
+                try {
+                  const res = await api.importLibraryBackup();
+                  if (res.canceled) return;
+                  const novelsTotal = res.importedNovels + res.updatedNovels;
+                  const bmTotal = res.importedBookmeter + res.updatedBookmeter;
+                  pushToast(
+                    'success',
+                    t('toast.backupImported'),
+                    t('toast.backupImportDetail', { novels: novelsTotal, bookmeter: bmTotal })
+                  );
+                } catch (err) {
+                  pushToast(
+                    'error',
+                    t('toast.backupImportFailed'),
+                    err instanceof Error ? err.message : String(err)
+                  );
+                }
+              }}
+              onOpenBookmeter={handleOpenBookmeterModal}
+            />
+          )}
+
+          {readerState && readerNovel && (
+            <ReaderModal
+              novel={readerNovel}
+              initialChapter={readerState.chapterIndex}
+              onClose={() => setReaderState(null)}
+              onLoadChapter={(c, idx) => api.getChapterContent(c, idx)}
+              onMarkReadThrough={async (c, idx) => {
+                const updated = await api.updateNovelMeta(c, { currentChapter: idx });
+                applyNovelUpdate(updated);
+                pushToast('success', t('toast.markedRead', { chapter: idx }));
+              }}
+            />
+          )}
+        </Suspense>
 
         <ToastContainer
           toasts={toasts}

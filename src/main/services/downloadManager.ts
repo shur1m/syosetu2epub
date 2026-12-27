@@ -9,7 +9,6 @@ import {
   NovelRecord,
   UpdateCheckResult,
 } from '../../shared/types';
-import { buildEbook } from './epubBuilder';
 import { createDefaultBuildOptions, LibraryStore, pickDeterministicPalette } from './libraryStore';
 import { getChapterCachePath, isChapterCached } from './paths';
 import { parseSyosetuUrl, sleep, SyosetuClient } from './syosetuClient';
@@ -457,6 +456,7 @@ export class DownloadManager {
       message: `Building ${format.toUpperCase()}…`,
     });
 
+    const { buildEbook } = await import('./epubBuilder');
     const buildRes = await buildEbook({
       novel: refreshed,
       paths,

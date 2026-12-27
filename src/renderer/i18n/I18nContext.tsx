@@ -1,4 +1,4 @@
-import React, { createContext, useContext } from 'react';
+import React, { createContext, useCallback, useContext, useMemo } from 'react';
 import { AppLanguage } from '../../shared/types';
 import { translate, TranslationKey } from './translations';
 
@@ -19,11 +19,20 @@ export const I18nProvider: React.FC<{
   onChangeLanguage: (lang: AppLanguage) => void;
   children: React.ReactNode;
 }> = ({ language, onChangeLanguage, children }) => {
-  const value: I18nContextValue = {
-    language,
-    setLanguage: onChangeLanguage,
-    t: (key, vars) => translate(language, key, vars),
-  };
+  const t = useCallback(
+    (key: TranslationKey, vars?: Record<string, string | number>) => translate(language, key, vars),
+    [language]
+  );
+
+  const value = useMemo<I18nContextValue>(
+    () => ({
+      language,
+      setLanguage: onChangeLanguage,
+      t,
+    }),
+    [language, onChangeLanguage, t]
+  );
+
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 };
 

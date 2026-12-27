@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -12,22 +12,36 @@ import {
   ContinueDownloadRequest,
   CoverPalette,
   DiscoverQuery,
+  DownloadTaskProgress,
   ExportFormat,
   KoboDevice,
   NovelRecord,
   SyosetuRecommendationRequest,
+  ThemeMode,
 } from '../shared/types';
 import { BookmeterService } from './services/bookmeterService';
 import { BookRecommendationService } from './services/bookRecommendationService';
-import { CoverService } from './services/coverService';
+import { CoverService, getMimeTypeForPath } from './services/coverService';
 import { DownloadManager } from './services/downloadManager';
-import { buildEbook } from './services/epubBuilder';
 import { KoboService } from './services/koboService';
 import { LibraryStore } from './services/libraryStore';
 import { sanitizeFilename } from './services/paths';
 import { SyosetuDiscoveryService } from './services/syosetuDiscoveryService';
 
 const BOOKMETER_PARTITION = 'persist:bookmeter';
+const COVER_PROTOCOL = 'syosetu-cover';
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: COVER_PROTOCOL,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore;
@@ -38,8 +52,89 @@ let discoveryService: SyosetuDiscoveryService;
 let bookmeterService: BookmeterService;
 let bookRecommendationService: BookRecommendationService;
 let koboPollTimer: NodeJS.Timeout | null = null;
+let koboStartTimer: NodeJS.Timeout | null = null;
 let bookmeterSyncTimer: NodeJS.Timeout | null = null;
+let bookmeterStartTimer: NodeJS.Timeout | null = null;
+let reconcileTimer: NodeJS.Timeout | null = null;
 let lastKoboSignature = '';
+let lastKoboDevices: KoboDevice[] | null = null;
+let koboPollInFlight: Promise<KoboDevice[]> | null = null;
+
+const coverVersionMap = new Map<string, number>();
+let coverVersionSeed = Date.now();
+
+function bumpCoverVersion(seriesCode: string): void {
+  coverVersionSeed += 1;
+  coverVersionMap.set(seriesCode, coverVersionSeed);
+}
+
+function buildCoverUrlForNovel(novel: NovelRecord): string | undefined {
+  if (!novel.coverPath) return undefined;
+  const fileName = path.basename(novel.coverPath);
+  if (!fileName) return undefined;
+  let version = coverVersionMap.get(novel.seriesCode);
+  if (version === undefined) {
+    version = coverVersionSeed;
+    coverVersionMap.set(novel.seriesCode, version);
+  }
+  return `${COVER_PROTOCOL}://local/${encodeURIComponent(fileName)}?v=${version}`;
+}
+
+function withCoverUrl<T extends NovelRecord | null>(novel: T): T {
+  if (!novel) return novel;
+  const coverUrl = buildCoverUrlForNovel(novel);
+  if (novel.coverUrl === coverUrl) return novel;
+  return { ...novel, coverUrl };
+}
+
+function registerCoverProtocol(): void {
+  protocol.handle(COVER_PROTOCOL, async (request) => {
+    try {
+      const parsed = new URL(request.url);
+      const rawName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+      const safeName = path.basename(rawName);
+      if (!safeName || safeName !== rawName || safeName.includes('..')) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const coversDir = path.resolve(store.getLibraryPaths().coversDir);
+      const filePath = path.resolve(coversDir, safeName);
+      if (!filePath.startsWith(coversDir + path.sep)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const data = await fs.promises.readFile(filePath);
+      const mime = getMimeTypeForPath(filePath);
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      });
+    } catch {
+      return new Response('Not Found', { status: 404 });
+    }
+  });
+}
+
+function getWindowBackgroundColor(theme: ThemeMode): string {
+  const effective =
+    theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : theme;
+  switch (effective) {
+    case 'dark':
+      return '#151412';
+    case 'aizome':
+      return '#0f1520';
+    case 'eink':
+      return '#f7f7f5';
+    case 'matcha':
+      return '#f1f4ec';
+    case 'sakura':
+      return '#faf4f2';
+    case 'light':
+    default:
+      return '#f5f1e8';
+  }
+}
 
 function notifyLibraryChanged(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -53,9 +148,56 @@ function notifyBookmeterChanged(): void {
   }
 }
 
-function sendDownloadProgress(progress: import('../shared/types').DownloadTaskProgress): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
+// Coalesce high-frequency progress updates per task so rapid chapter downloads/builds
+// do not flood IPC and force 30-100 React re-renders per second.
+const PROGRESS_THROTTLE_MS = 100;
+const progressThrottleState = new Map<
+  string,
+  {
+    lastSentAt: number;
+    lastPhase: DownloadTaskProgress['phase'];
+    pending?: DownloadTaskProgress;
+    timer?: NodeJS.Timeout;
+  }
+>();
+
+function sendDownloadProgress(progress: DownloadTaskProgress): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const key = progress.taskId || progress.seriesCode;
+  const isTerminal =
+    progress.phase === 'done' || progress.phase === 'error' || progress.phase === 'cancelled';
+  const state = progressThrottleState.get(key);
+  const now = Date.now();
+
+  if (isTerminal) {
+    if (state?.timer) clearTimeout(state.timer);
+    progressThrottleState.delete(key);
     mainWindow.webContents.send('event:downloadProgress', progress);
+    return;
+  }
+
+  if (!state || state.lastPhase !== progress.phase || now - state.lastSentAt >= PROGRESS_THROTTLE_MS) {
+    if (state?.timer) clearTimeout(state.timer);
+    progressThrottleState.set(key, { lastSentAt: now, lastPhase: progress.phase });
+    mainWindow.webContents.send('event:downloadProgress', progress);
+    return;
+  }
+
+  state.pending = progress;
+  if (!state.timer) {
+    const delay = Math.max(16, PROGRESS_THROTTLE_MS - (now - state.lastSentAt));
+    state.timer = setTimeout(() => {
+      const current = progressThrottleState.get(key);
+      if (!current) return;
+      current.timer = undefined;
+      const latest = current.pending;
+      current.pending = undefined;
+      if (latest && mainWindow && !mainWindow.isDestroyed()) {
+        current.lastSentAt = Date.now();
+        current.lastPhase = latest.phase;
+        mainWindow.webContents.send('event:downloadProgress', latest);
+      }
+    }, delay);
   }
 }
 
@@ -477,7 +619,7 @@ function startBookmeterAutoSync(): void {
     }
   };
 
-  setTimeout(runAutoSync, 3500);
+  bookmeterStartTimer = setTimeout(runAutoSync, 4500);
   bookmeterSyncTimer = setInterval(runAutoSync, 30 * 60 * 1000);
 }
 
@@ -490,13 +632,16 @@ function createWindow(): void {
     app.dock.setIcon(iconPath);
   }
 
+  const initialBg = getWindowBackgroundColor(store.getSettings().theme);
+
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 860,
     minWidth: 960,
     minHeight: 640,
+    show: false,
     title: 'Syosetu2EPUB',
-    backgroundColor: '#f6f3ec',
+    backgroundColor: initialBg,
     ...(!isMac && hasIcon ? { icon: iconPath } : {}),
     ...(isMac
       ? {
@@ -511,6 +656,16 @@ function createWindow(): void {
       sandbox: false,
     },
   });
+
+  let shown = false;
+  const revealWindow = () => {
+    if (shown || !mainWindow || mainWindow.isDestroyed()) return;
+    shown = true;
+    mainWindow.show();
+  };
+  mainWindow.once('ready-to-show', revealWindow);
+  const showFallback = setTimeout(revealWindow, 1500);
+  mainWindow.once('closed', () => clearTimeout(showFallback));
 
   const devUrl = process.env.VITE_DEV_SERVER_URL || (!app.isPackaged ? 'http://localhost:5173' : '');
   if (devUrl && !app.isPackaged) {
@@ -611,10 +766,29 @@ function buildAppMenu(): void {
 
 let connectedKoboMounts = new Set<string>();
 
+function detectKoboDevicesDeduped(): Promise<KoboDevice[]> {
+  if (!koboPollInFlight) {
+    koboPollInFlight = koboService
+      .detectDevices()
+      .then((devices) => {
+        lastKoboDevices = devices;
+        return devices;
+      })
+      .finally(() => {
+        koboPollInFlight = null;
+      });
+  }
+  return koboPollInFlight;
+}
+
 function startKoboPolling(): void {
   const poll = async () => {
+    // Skip background polling while window is minimized or hidden
+    if (mainWindow && !mainWindow.isDestroyed() && (mainWindow.isMinimized() || !mainWindow.isVisible())) {
+      return;
+    }
     try {
-      const devices = await koboService.detectDevices();
+      const devices = await detectKoboDevicesDeduped();
       const sig = JSON.stringify(
         devices.map((d) => `${d.mountPath}:${d.freeBytes || 0}:${d.hasDatabase}`)
       );
@@ -655,27 +829,29 @@ function startKoboPolling(): void {
     }
   };
 
-  poll();
-  koboPollTimer = setInterval(poll, 4000);
+  koboStartTimer = setTimeout(() => {
+    poll();
+    koboPollTimer = setInterval(poll, 6000);
+  }, 800);
 }
 
 function registerIpcHandlers(): void {
   // Library
-  ipcMain.handle('library:list', () => store.listNovels());
-  ipcMain.handle('library:get', (_e, seriesCode: string) => store.getNovel(seriesCode));
+  ipcMain.handle('library:list', () => store.listNovelSummaries(buildCoverUrlForNovel));
+  ipcMain.handle('library:get', (_e, seriesCode: string) => withCoverUrl(store.getNovel(seriesCode)));
   ipcMain.handle('library:preview', (_e, urlOrCode: string, sourceSiteHint?: 'ncode' | 'novel18') =>
     downloadManager.previewNovel(urlOrCode, sourceSiteHint)
   );
   ipcMain.handle('library:add', async (_e, req: AddNovelRequest) => {
     try {
-      return await downloadManager.addNovel(req);
+      return withCoverUrl(await downloadManager.addNovel(req));
     } finally {
       notifyLibraryChanged();
     }
   });
   ipcMain.handle('library:continue', async (_e, req: ContinueDownloadRequest) => {
     try {
-      return await downloadManager.continueDownload(req);
+      return withCoverUrl(await downloadManager.continueDownload(req));
     } finally {
       notifyLibraryChanged();
     }
@@ -694,13 +870,13 @@ function registerIpcHandlers(): void {
     return res;
   });
   ipcMain.handle('library:updateMeta', (_e, seriesCode: string, patch: Partial<NovelRecord>) => {
-    const res = store.patchNovel(seriesCode, patch);
+    const res = withCoverUrl(store.patchNovel(seriesCode, patch));
     notifyLibraryChanged();
     return res;
   });
   ipcMain.handle('library:clearCache', (_e, seriesCode: string) => {
     downloadManager.cancelDownload(seriesCode);
-    const res = store.clearNovelCache(seriesCode);
+    const res = withCoverUrl(store.clearNovelCache(seriesCode));
     notifyLibraryChanged();
     return res;
   });
@@ -733,6 +909,7 @@ function registerIpcHandlers(): void {
         message: `Rebuilding ${fmt.toUpperCase()}…`,
       });
       try {
+        const { buildEbook } = await import('./services/epubBuilder');
         const result = await buildEbook({
           novel,
           paths: store.getLibraryPaths(),
@@ -751,11 +928,13 @@ function registerIpcHandlers(): void {
             });
           },
         });
-        const updated = store.patchNovel(seriesCode, {
-          builtChapters: customRange ? novel.builtChapters : result.chapterCount,
-          lastBuiltAt: new Date().toISOString(),
-          ...(fmt === 'kepub' ? { kepubPath: result.outputPath } : { epubPath: result.outputPath }),
-        });
+        const updated = withCoverUrl(
+          store.patchNovel(seriesCode, {
+            builtChapters: customRange ? novel.builtChapters : result.chapterCount,
+            lastBuiltAt: new Date().toISOString(),
+            ...(fmt === 'kepub' ? { kepubPath: result.outputPath } : { epubPath: result.outputPath }),
+          })
+        );
         sendDownloadProgress({
           taskId,
           seriesCode,
@@ -825,6 +1004,7 @@ function registerIpcHandlers(): void {
       });
 
       try {
+        const { buildEbook } = await import('./services/epubBuilder');
         const result = await buildEbook({
           novel,
           paths: store.getLibraryPaths(),
@@ -896,28 +1076,32 @@ function registerIpcHandlers(): void {
       seriesCode,
       picked.filePaths[0]
     );
-    const updated = store.patchNovel(seriesCode, { coverPath: savedPath });
+    bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath }));
     notifyLibraryChanged();
     return updated;
   });
 
   ipcMain.handle('cover:setPath', (_e, seriesCode: string, filePath: string) => {
     const savedPath = coverService.saveCoverFromFile(store.getLibraryPaths(), seriesCode, filePath);
-    const updated = store.patchNovel(seriesCode, { coverPath: savedPath });
+    bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath }));
     notifyLibraryChanged();
     return updated;
   });
 
   ipcMain.handle('cover:setDataUrl', (_e, seriesCode: string, dataUrl: string) => {
     const savedPath = coverService.saveCoverFromDataUrl(store.getLibraryPaths(), seriesCode, dataUrl);
-    const updated = store.patchNovel(seriesCode, { coverPath: savedPath });
+    bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath }));
     notifyLibraryChanged();
     return updated;
   });
 
   ipcMain.handle('cover:setUrl', async (_e, seriesCode: string, imageUrl: string) => {
     const savedPath = await coverService.saveCoverFromUrl(store.getLibraryPaths(), seriesCode, imageUrl);
-    const updated = store.patchNovel(seriesCode, { coverPath: savedPath });
+    bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath }));
     notifyLibraryChanged();
     return updated;
   });
@@ -932,14 +1116,16 @@ function registerIpcHandlers(): void {
       novel.author,
       palette
     );
-    const updated = store.patchNovel(seriesCode, { coverPath: savedPath, coverPalette: palette });
+    bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath, coverPalette: palette }));
     notifyLibraryChanged();
     return updated;
   });
 
   ipcMain.handle('cover:remove', (_e, seriesCode: string) => {
     coverService.removeCover(store.getLibraryPaths(), seriesCode);
-    const updated = store.patchNovel(seriesCode, { coverPath: undefined });
+    bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: undefined }));
     notifyLibraryChanged();
     return updated;
   });
@@ -1007,7 +1193,7 @@ function registerIpcHandlers(): void {
   });
 
   // Kobo
-  ipcMain.handle('kobo:detect', () => koboService.detectDevices());
+  ipcMain.handle('kobo:detect', () => detectKoboDevicesDeduped());
   ipcMain.handle('kobo:books', (_e, mountPath: string) => koboService.readKoboBooks(mountPath));
   ipcMain.handle(
     'kobo:send',
@@ -1025,7 +1211,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('kobo:eject', async (_e, mountPath: string) => {
     const res = await koboService.ejectDevice(mountPath);
     // Refresh device list immediately after eject
-    const devices: KoboDevice[] = await koboService.detectDevices();
+    const devices: KoboDevice[] = await detectKoboDevicesDeduped();
     lastKoboSignature = JSON.stringify(
       devices.map((d) => `${d.mountPath}:${d.freeBytes || 0}:${d.hasDatabase}`)
     );
@@ -1038,8 +1224,12 @@ function registerIpcHandlers(): void {
   // Settings & Utilities
   ipcMain.handle('settings:get', () => store.getSettings());
   ipcMain.handle('settings:update', (_e, patch: Partial<AppSettings>) => {
+    const prevDir = store.getSettings().libraryDir;
     const updated = store.updateSettings(patch);
-    notifyLibraryChanged();
+    // Only reload library when libraryDir actually changed; theme/language/preference changes do not affect novels
+    if (patch.libraryDir && patch.libraryDir !== prevDir) {
+      notifyLibraryChanged();
+    }
     return updated;
   });
   ipcMain.handle('dialog:pickFolder', async (_e, title?: string) => {
@@ -1139,16 +1329,27 @@ app.whenReady().then(() => {
   bookRecommendationService = new BookRecommendationService(bookmeterService);
 
   downloadManager.onProgress((progress) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('event:downloadProgress', progress);
-    }
+    sendDownloadProgress(progress);
   });
 
+  registerCoverProtocol();
   registerIpcHandlers();
   buildAppMenu();
   createWindow();
+
+  // Defer background I/O tasks until after the window has launched and rendered
   startKoboPolling();
   startBookmeterAutoSync();
+  reconcileTimer = setTimeout(() => {
+    store
+      .reconcileAllCachedCountsAsync()
+      .then((changed) => {
+        if (changed) notifyLibraryChanged();
+      })
+      .catch(() => {
+        // ignore background reconciliation errors
+      });
+  }, 2500);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -1158,14 +1359,30 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  if (koboStartTimer) {
+    clearTimeout(koboStartTimer);
+    koboStartTimer = null;
+  }
   if (koboPollTimer) {
     clearInterval(koboPollTimer);
     koboPollTimer = null;
+  }
+  if (bookmeterStartTimer) {
+    clearTimeout(bookmeterStartTimer);
+    bookmeterStartTimer = null;
   }
   if (bookmeterSyncTimer) {
     clearInterval(bookmeterSyncTimer);
     bookmeterSyncTimer = null;
   }
+  if (reconcileTimer) {
+    clearTimeout(reconcileTimer);
+    reconcileTimer = null;
+  }
+  for (const state of progressThrottleState.values()) {
+    if (state.timer) clearTimeout(state.timer);
+  }
+  progressThrottleState.clear();
   if (process.platform !== 'darwin') {
     app.quit();
   }

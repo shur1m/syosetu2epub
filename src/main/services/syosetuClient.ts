@@ -1,7 +1,8 @@
-import * as cheerio from 'cheerio';
+import type * as cheerio from 'cheerio';
 import fs from 'fs';
 import path from 'path';
 import { ChapterMeta, PublicationStatus } from '../../shared/types';
+import { getCheerio } from './lazyDeps';
 
 export interface ParsedSyosetuUrl {
   seriesCode: string;
@@ -208,7 +209,7 @@ export class SyosetuClient {
     tocPageCount: number;
     chapters: ChapterMeta[];
   } {
-    const $ = cheerio.load(html);
+    const $ = getCheerio().load(html);
 
     const rawTitle =
       $('.p-novel__title').first().text().trim() ||
@@ -476,7 +477,7 @@ export class SyosetuClient {
   }
 
   public parseChapterHtml(html: string, fallbackTitle: string): ParsedChapterContent {
-    const $ = cheerio.load(html);
+    const $ = getCheerio().load(html);
 
     const title =
       $('.p-novel__title').first().text().trim() ||
