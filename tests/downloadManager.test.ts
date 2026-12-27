@@ -302,5 +302,79 @@ describe('DownloadManager addNovel progress lifecycle', () => {
       expect(fetchedIndices).not.toContain(idx);
     }
   });
+
+  it('checkAllUpdates skips novels marked as read (readingStatus === "completed")', async () => {
+    const checkedUrls: string[] = [];
+    const fakeClient = {
+      setRequestDelay: vi.fn(),
+      fetchNovelToc: vi.fn(async (input: string) => {
+        checkedUrls.push(input);
+        const code = input.includes('n5555ee')
+          ? 'n5555ee'
+          : input.includes('n6666ff')
+            ? 'n6666ff'
+            : 'n7777gg';
+        return {
+          seriesCode: code,
+          sourceSite: 'ncode' as const,
+          url: `https://ncode.syosetu.com/${code}/`,
+          title: `小説 ${code}`,
+          author: '作者',
+          synopsis: '',
+          publicationStatus: 'ongoing' as const,
+          isShortStory: false,
+          chapters: [{ index: 1, title: '第一話', url: `https://ncode.syosetu.com/${code}/1/` }],
+        };
+      }),
+    };
+
+    const manager = new DownloadManager(store, fakeClient as any);
+    await manager.addNovel({ urlOrCode: 'n5555ee', downloadMode: 'metadata_only' });
+    await manager.addNovel({ urlOrCode: 'n6666ff', downloadMode: 'metadata_only' });
+    await manager.addNovel({ urlOrCode: 'n7777gg', downloadMode: 'metadata_only' });
+
+    store.patchNovel('n5555ee', { readingStatus: 'completed' });
+    store.patchNovel('n6666ff', { readingStatus: 'reading' });
+    store.patchNovel('n7777gg', { readingStatus: 'stacked' });
+
+    checkedUrls.length = 0;
+    const results = await manager.checkAllUpdates();
+
+    expect(results.map((r) => r.seriesCode).sort()).toEqual(['n6666ff', 'n7777gg']);
+    expect(checkedUrls).not.toContain('https://ncode.syosetu.com/n5555ee/');
+    expect(checkedUrls).toHaveLength(2);
+  });
+
+  it('checkAllUpdates returns empty array and does not fetch when all novels are marked as read', async () => {
+    const fakeClient = {
+      setRequestDelay: vi.fn(),
+      fetchNovelToc: vi.fn(async () => ({
+        seriesCode: 'n8888hh',
+        sourceSite: 'ncode' as const,
+        url: 'https://ncode.syosetu.com/n8888hh/',
+        title: '読了小説',
+        author: '作者',
+        synopsis: '',
+        publicationStatus: 'completed' as const,
+        isShortStory: false,
+        chapters: [{ index: 1, title: '第一話', url: 'https://ncode.syosetu.com/n8888hh/1/' }],
+      })),
+    };
+
+    const manager = new DownloadManager(store, fakeClient as any);
+    await manager.addNovel({ urlOrCode: 'n8888hh', downloadMode: 'metadata_only' });
+    store.patchNovel('n8888hh', { readingStatus: 'completed' });
+
+    fakeClient.fetchNovelToc.mockClear();
+    const events: DownloadTaskProgress[] = [];
+    manager.onProgress((p) => events.push(p));
+
+    const results = await manager.checkAllUpdates();
+
+    expect(results).toEqual([]);
+    expect(fakeClient.fetchNovelToc).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  });
 });
+
 
