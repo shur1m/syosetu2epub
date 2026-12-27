@@ -1,5 +1,6 @@
 import React, {
   lazy,
+  startTransition,
   Suspense,
   useCallback,
   useDeferredValue,
@@ -25,10 +26,7 @@ import {
 } from '../shared/types';
 import { getDesktopApi } from './api/client';
 import type { ActivityTask, ActivityTaskKind } from './components/ActivityPage';
-import { BookDetailDrawer } from './components/BookDetailDrawer';
 import { BookGrid } from './components/BookGrid';
-import { BookList } from './components/BookList';
-import { BookmeterDetailDrawer } from './components/BookmeterDetailDrawer';
 import { NavFilter, Sidebar } from './components/Sidebar';
 import { ToastContainer, ToastMessage } from './components/ToastContainer';
 import { SortKey, TopBar, ViewMode } from './components/TopBar';
@@ -36,12 +34,21 @@ import { I18nProvider } from './i18n/I18nContext';
 import { translate, TranslationKey } from './i18n/translations';
 import { getNovelCanonicalShelf, hasNewChaptersUpdate } from './utils/shelfMapping';
 
-// Code-split secondary pages and modals so initial startup only parses the core library view
+// Code-split secondary views, drawers, table view, and modals so initial startup only parses the core library grid
 const ActivityPage = lazy(() =>
   import('./components/ActivityPage').then((m) => ({ default: m.ActivityPage }))
 );
 const AddNovelModal = lazy(() =>
   import('./components/AddNovelModal').then((m) => ({ default: m.AddNovelModal }))
+);
+const BookDetailDrawer = lazy(() =>
+  import('./components/BookDetailDrawer').then((m) => ({ default: m.BookDetailDrawer }))
+);
+const BookList = lazy(() =>
+  import('./components/BookList').then((m) => ({ default: m.BookList }))
+);
+const BookmeterDetailDrawer = lazy(() =>
+  import('./components/BookmeterDetailDrawer').then((m) => ({ default: m.BookmeterDetailDrawer }))
 );
 const BookmeterModal = lazy(() =>
   import('./components/BookmeterModal').then((m) => ({ default: m.BookmeterModal }))
@@ -66,6 +73,14 @@ type SourceFilter = 'all' | 'syosetu' | 'bookmeter';
 
 const JA_COLLATOR = new Intl.Collator('ja');
 
+function compareIsoDesc(a?: string, b?: string): number {
+  const sa = a || '';
+  const sb = b || '';
+  if (sb > sa) return 1;
+  if (sb < sa) return -1;
+  return 0;
+}
+
 const FILTER_HEADING_KEYS: Record<string, TranslationKey> = {
   all: 'heading.all',
   reading: 'heading.reading',
@@ -78,6 +93,25 @@ const FILTER_HEADING_KEYS: Record<string, TranslationKey> = {
 };
 
 const SHARED_SHELF_FILTERS = new Set<string>(['all', 'reading', 'completed', 'stacked', 'wish']);
+const SKELETON_SLOTS = Array.from({ length: 12 }, (_, i) => i);
+
+const BookGridSkeleton: React.FC = () => (
+  <div className="book-grid" aria-busy="true" aria-label="Loading books">
+    {SKELETON_SLOTS.map((idx) => (
+      <div key={idx} className="book-card book-card-skeleton" aria-hidden="true">
+        <div className="book-cover-frame skeleton-pulse" />
+        <div className="book-card-body">
+          <div className="skeleton-line" style={{ width: '88%', height: 14 }} />
+          <div className="skeleton-line" style={{ width: '62%', height: 11, marginTop: 4 }} />
+          <div className="book-card-footer">
+            <div className="skeleton-line" style={{ width: '48%', height: 10 }} />
+            <div className="skeleton-line" style={{ width: '100%', height: 4 }} />
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+);
 
 const ViewSuspenseFallback: React.FC = () => (
   <div
@@ -90,9 +124,11 @@ const ViewSuspenseFallback: React.FC = () => (
 
 export const App: React.FC = () => {
   const api = useMemo(() => getDesktopApi(), []);
+  const libraryPaneRef = useRef<HTMLElement>(null);
 
   const [novels, setNovels] = useState<NovelRecord[]>([]);
   const [bookmeterBooks, setBookmeterBooks] = useState<BookmeterBook[]>([]);
+  const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [bookmeterStatus, setBookmeterStatus] = useState<BookmeterAccountStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [koboDevices, setKoboDevices] = useState<KoboDevice[]>([]);
@@ -263,27 +299,19 @@ export const App: React.FC = () => {
     [pruneFinishedTasks]
   );
 
-  const refreshCovers = useCallback(
-    async (list: NovelRecord[]) => {
+  const applyCoverUrlsFromList = useCallback(
+    (list: NovelRecord[]) => {
       const next: Record<string, string> = {};
       const needDataUrl: NovelRecord[] = [];
 
-      for (const n of list) {
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
         if (n.coverUrl) {
           // Direct syosetu-cover:// protocol URL from Electron main process (zero IPC overhead)
           next[n.seriesCode] = n.coverUrl;
         } else if (n.coverPath) {
           needDataUrl.push(n);
         }
-      }
-
-      if (needDataUrl.length > 0) {
-        await Promise.all(
-          needDataUrl.map(async (n) => {
-            const dataUrl = await api.getCoverDataUrl(n.seriesCode);
-            if (dataUrl) next[n.seriesCode] = dataUrl;
-          })
-        );
       }
 
       setCoverMap((prev) => {
@@ -302,6 +330,27 @@ export const App: React.FC = () => {
         }
         return next;
       });
+
+      if (needDataUrl.length > 0) {
+        void Promise.all(
+          needDataUrl.map(async (n) => {
+            const dataUrl = await api.getCoverDataUrl(n.seriesCode);
+            return dataUrl ? ([n.seriesCode, dataUrl] as const) : null;
+          })
+        ).then((pairs) => {
+          const patch: Record<string, string> = {};
+          let any = false;
+          for (const pair of pairs) {
+            if (pair) {
+              patch[pair[0]] = pair[1];
+              any = true;
+            }
+          }
+          if (any) {
+            setCoverMap((prev) => ({ ...prev, ...patch }));
+          }
+        });
+      }
     },
     [api]
   );
@@ -317,8 +366,10 @@ export const App: React.FC = () => {
     }
     const run = (async () => {
       const list = await api.getLibrary();
-      setNovels(list);
-      await refreshCovers(list);
+      startTransition(() => {
+        setNovels(list);
+        applyCoverUrlsFromList(list);
+      });
     })().finally(() => {
       libraryRefreshInFlightRef.current = null;
       if (libraryRefreshPendingRef.current) {
@@ -328,7 +379,7 @@ export const App: React.FC = () => {
     });
     libraryRefreshInFlightRef.current = run;
     return run;
-  }, [api, refreshCovers]);
+  }, [api, applyCoverUrlsFromList]);
 
   const scheduleLibraryRefresh = useCallback(() => {
     if (libraryRefreshTimerRef.current) return;
@@ -388,8 +439,10 @@ export const App: React.FC = () => {
       api.getBookmeterStatus(),
       api.getBookmeterBooks(),
     ]);
-    setBookmeterStatus(bmStatus);
-    setBookmeterBooks(bmBooks);
+    startTransition(() => {
+      setBookmeterStatus(bmStatus);
+      setBookmeterBooks(bmBooks);
+    });
   }, [api]);
 
   const scheduleBookmeterRefresh = useCallback(() => {
@@ -402,31 +455,74 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let mounted = true;
-    (async () => {
-      // Load library, settings, info, and Bookmeter data immediately without blocking on Kobo USB scan
-      const [lib, cfg, info, bmStatus, bmBooks] = await Promise.all([
-        api.getLibrary(),
-        api.getSettings(),
-        api.getAppInfo(),
-        api.getBookmeterStatus(),
-        api.getBookmeterBooks(),
-      ]);
-      if (!mounted) return;
-      setNovels(lib);
-      setSettings(cfg);
-      setPlatform(info.platform);
-      setBookmeterStatus(bmStatus);
-      setBookmeterBooks(bmBooks);
-      void refreshCovers(lib);
+    let novelsDone = false;
+    let bookmeterDone = false;
+    const maybeFinishInitialLoad = () => {
+      if (mounted && novelsDone && bookmeterDone) {
+        setIsInitialLoading(false);
+      }
+    };
 
-      // Detect Kobo devices in parallel after initial paint is unblocked
+    // 1. Load tiny shell settings & app info immediately so theme/language/layout settle on frame 1
+    void Promise.all([api.getSettings(), api.getAppInfo()])
+      .then(([cfg, info]) => {
+        if (!mounted) return;
+        setSettings(cfg);
+        setPlatform(info.platform);
+      })
+      .catch(() => {});
+
+    // 2. Load Syosetu library summaries independently (fast index path) and apply covers synchronously
+    void api
+      .getLibrary()
+      .then((lib) => {
+        if (!mounted) return;
+        novelsDone = true;
+        setNovels(lib);
+        applyCoverUrlsFromList(lib);
+        if (lib.length > 0 || bookmeterDone) {
+          setIsInitialLoading(false);
+        }
+      })
+      .catch(() => {
+        novelsDone = true;
+        maybeFinishInitialLoad();
+      });
+
+    // 3. Load Bookmeter status & books independently in a non-blocking transition
+    void api
+      .getBookmeterStatus()
+      .then((bmStatus) => {
+        if (mounted) setBookmeterStatus(bmStatus);
+      })
+      .catch(() => {});
+
+    void api
+      .getBookmeterBooks()
+      .then((bmBooks) => {
+        if (!mounted) return;
+        bookmeterDone = true;
+        startTransition(() => {
+          setBookmeterBooks(bmBooks);
+          if (bmBooks.length > 0 || novelsDone) {
+            setIsInitialLoading(false);
+          }
+        });
+      })
+      .catch(() => {
+        bookmeterDone = true;
+        maybeFinishInitialLoad();
+      });
+
+    // 4. Defer Kobo USB scan until after initial paint settles
+    const koboInitTimer = setTimeout(() => {
       api
         .detectKoboDevices()
         .then((devs) => {
           if (mounted) setKoboDevices(devs);
         })
         .catch(() => {});
-    })();
+    }, 600);
 
     const unsubProgress = api.onDownloadProgress((prog) => {
       const key = prog.taskId || prog.seriesCode;
@@ -502,6 +598,7 @@ export const App: React.FC = () => {
 
     return () => {
       mounted = false;
+      clearTimeout(koboInitTimer);
       if (libraryRefreshTimerRef.current) clearTimeout(libraryRefreshTimerRef.current);
       if (bookmeterRefreshTimerRef.current) clearTimeout(bookmeterRefreshTimerRef.current);
       unsubProgress();
@@ -516,7 +613,7 @@ export const App: React.FC = () => {
   }, [
     api,
     scheduleLibraryRefresh,
-    refreshCovers,
+    applyCoverUrlsFromList,
     scheduleBookmeterRefresh,
     pushToast,
     pruneFinishedTasks,
@@ -624,10 +721,14 @@ export const App: React.FC = () => {
     return map;
   }, [bookmeterBooks]);
 
-  // Precompute normalized search strings once per library update instead of on every keystroke
+  const hasSearchQuery = deferredSearchQuery.trim().length > 0;
+
+  // Build normalized search indexes lazily only when the user is actively searching
   const novelSearchIndex = useMemo(() => {
+    if (!hasSearchQuery) return null;
     const map = new Map<string, string>();
-    for (const n of novels) {
+    for (let i = 0; i < novels.length; i++) {
+      const n = novels[i];
       map.set(
         n.seriesCode,
         [n.title, n.customTitle || '', n.author, n.seriesCode, ...n.tags, ...n.shelves]
@@ -636,15 +737,17 @@ export const App: React.FC = () => {
       );
     }
     return map;
-  }, [novels]);
+  }, [novels, hasSearchQuery]);
 
   const bookmeterSearchIndex = useMemo(() => {
+    if (!hasSearchQuery) return null;
     const map = new Map<string, string>();
-    for (const b of bookmeterBooks) {
+    for (let i = 0; i < bookmeterBooks.length; i++) {
+      const b = bookmeterBooks[i];
       map.set(b.bookId, [b.title, b.author, b.bookId, b.review || ''].join(' ').toLowerCase());
     }
     return map;
-  }, [bookmeterBooks]);
+  }, [bookmeterBooks, hasSearchQuery]);
 
   const totalCachedChapters = useMemo(
     () => novels.reduce((sum, n) => sum + n.cachedChapters, 0),
@@ -676,12 +779,16 @@ export const App: React.FC = () => {
         if (!n.shelves.includes(shelfName)) return false;
       }
 
-      if (q) {
+      if (q && novelSearchIndex) {
         const haystack = novelSearchIndex.get(n.seriesCode) || '';
         if (!haystack.includes(q)) return false;
       }
       return true;
     });
+
+    if (sortKey === 'updated') {
+      return filtered.sort((a, b) => compareIsoDesc(a.updatedAt, b.updatedAt));
+    }
 
     return filtered.sort((a, b) => {
       switch (sortKey) {
@@ -694,10 +801,9 @@ export const App: React.FC = () => {
         case 'chapters':
           return b.totalRemoteChapters - a.totalRemoteChapters;
         case 'lastRead':
-          return (b.lastReadAt || '').localeCompare(a.lastReadAt || '');
-        case 'updated':
+          return compareIsoDesc(a.lastReadAt, b.lastReadAt);
         default:
-          return b.updatedAt.localeCompare(a.updatedAt);
+          return compareIsoDesc(a.updatedAt, b.updatedAt);
       }
     });
   }, [
@@ -719,12 +825,16 @@ export const App: React.FC = () => {
       if (activeFilter === 'completed' && b.shelf !== 'read') return false;
       if (activeFilter === 'stacked' && b.shelf !== 'stacked') return false;
       if (activeFilter === 'wish' && b.shelf !== 'wish') return false;
-      if (q) {
+      if (q && bookmeterSearchIndex) {
         const haystack = bookmeterSearchIndex.get(b.bookId) || '';
         if (!haystack.includes(q)) return false;
       }
       return true;
     });
+
+    if (sortKey === 'updated') {
+      return filtered.sort((a, b) => compareIsoDesc(a.syncedAt, b.syncedAt));
+    }
 
     return filtered.sort((a, b) => {
       switch (sortKey) {
@@ -734,9 +844,8 @@ export const App: React.FC = () => {
           return JA_COLLATOR.compare(a.author, b.author);
         case 'chapters':
           return (b.pageCount || 0) - (a.pageCount || 0);
-        case 'updated':
         default:
-          return (b.syncedAt || '').localeCompare(a.syncedAt || '');
+          return compareIsoDesc(a.syncedAt, b.syncedAt);
       }
     });
   }, [
@@ -749,6 +858,13 @@ export const App: React.FC = () => {
     sortKey,
   ]);
 
+  // Reset scroll to top when switching filters, sort order, source filter, or search
+  useEffect(() => {
+    if (libraryPaneRef.current) {
+      libraryPaneRef.current.scrollTop = 0;
+    }
+  }, [activeFilter, sourceFilter, sortKey, deferredSearchQuery, viewMode]);
+
   const selectedBookmeterBook = useMemo(
     () =>
       selectedBookmeterId
@@ -758,12 +874,32 @@ export const App: React.FC = () => {
   );
 
   const handleSelectFilter = useCallback((f: NavFilter) => {
-    setActiveFilter(f);
-    if (f === 'discover' || f === 'recommendations' || f === 'activity') {
-      setVisitedExploreViews((prev) => (prev[f] ? prev : { ...prev, [f]: true }));
-      setSelectedCode(null);
-      setSelectedBookmeterId(null);
-    }
+    startTransition(() => {
+      setActiveFilter(f);
+      if (f === 'discover' || f === 'recommendations' || f === 'activity') {
+        setVisitedExploreViews((prev) => (prev[f] ? prev : { ...prev, [f]: true }));
+        setSelectedCode(null);
+        setSelectedBookmeterId(null);
+      }
+    });
+  }, []);
+
+  const handleSourceFilterChange = useCallback((next: SourceFilter) => {
+    startTransition(() => {
+      setSourceFilter(next);
+    });
+  }, []);
+
+  const handleSortChange = useCallback((next: SortKey) => {
+    startTransition(() => {
+      setSortKey(next);
+    });
+  }, []);
+
+  const handleViewModeChange = useCallback((next: ViewMode) => {
+    startTransition(() => {
+      setViewMode(next);
+    });
   }, []);
 
   const handleSelectNovel = useCallback((code: string) => {
@@ -1166,9 +1302,9 @@ export const App: React.FC = () => {
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             sortKey={sortKey}
-            onSortChange={setSortKey}
+            onSortChange={handleSortChange}
             viewMode={viewMode}
-            onViewModeChange={setViewMode}
+            onViewModeChange={handleViewModeChange}
             isCheckingUpdates={isCheckingUpdates}
             onCheckAllUpdates={handleCheckAllUpdates}
             onOpenAddModal={handleOpenAddModal}
@@ -1264,12 +1400,14 @@ export const App: React.FC = () => {
               aria-hidden={isExploreView}
               {...(isExploreView ? ({ inert: '' } as any) : {})}
             >
-              <main className="library-pane">
+              <main className="library-pane" ref={libraryPaneRef}>
                 <div className="library-header" style={{ flexWrap: 'wrap' }}>
                   <div>
                     <h1 className="library-heading">{heading}</h1>
                     <div className="library-subtitle">
-                      {isSharedShelfFilter && bookmeterBooks.length > 0
+                      {isInitialLoading && totalLibraryItems === 0
+                        ? t('library.loading')
+                        : isSharedShelfFilter && bookmeterBooks.length > 0
                         ? t('heading.statsCombined', {
                             books: totalDisplayed,
                             unit: totalDisplayed === 1 ? t('unit.book') : t('unit.books'),
@@ -1290,7 +1428,7 @@ export const App: React.FC = () => {
                         type="button"
                         id="source-filter-all"
                         className={sourceFilter === 'all' ? 'active' : ''}
-                        onClick={() => setSourceFilter('all')}
+                        onClick={() => handleSourceFilterChange('all')}
                       >
                         {t('library.sourceAll')}
                       </button>
@@ -1298,7 +1436,7 @@ export const App: React.FC = () => {
                         type="button"
                         id="source-filter-web"
                         className={sourceFilter === 'syosetu' ? 'active' : ''}
-                        onClick={() => setSourceFilter('syosetu')}
+                        onClick={() => handleSourceFilterChange('syosetu')}
                       >
                         {t('library.sourceWeb')}
                       </button>
@@ -1306,7 +1444,7 @@ export const App: React.FC = () => {
                         type="button"
                         id="source-filter-bookmeter"
                         className={sourceFilter === 'bookmeter' ? 'active' : ''}
-                        onClick={() => setSourceFilter('bookmeter')}
+                        onClick={() => handleSourceFilterChange('bookmeter')}
                       >
                         {t('library.sourceBookmeter')}
                       </button>
@@ -1345,7 +1483,9 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {totalDisplayed === 0 ? (
+                {isInitialLoading && totalLibraryItems === 0 ? (
+                  <BookGridSkeleton />
+                ) : totalDisplayed === 0 ? (
                   <div className="empty-state">
                     <div className="empty-icon">
                       <BookPlus size={26} />
@@ -1395,22 +1535,26 @@ export const App: React.FC = () => {
                     selectedCode={selectedCode}
                     selectedBookmeterId={selectedBookmeterId}
                     checkedCodes={checkedCodes}
+                    scrollContainerRef={libraryPaneRef}
                     onSelect={handleSelectNovel}
                     onSelectBookmeter={handleSelectBookmeter}
                     onToggleCheck={toggleCheck}
                   />
                 ) : (
-                  <BookList
-                    novels={filteredNovels}
-                    bookmeterBooks={filteredBookmeterBooks}
-                    coverMap={coverMap}
-                    selectedCode={selectedCode}
-                    selectedBookmeterId={selectedBookmeterId}
-                    checkedCodes={checkedCodes}
-                    onSelect={handleSelectNovel}
-                    onSelectBookmeter={handleSelectBookmeter}
-                    onToggleCheck={toggleCheck}
-                  />
+                  <Suspense fallback={<ViewSuspenseFallback />}>
+                    <BookList
+                      novels={filteredNovels}
+                      bookmeterBooks={filteredBookmeterBooks}
+                      coverMap={coverMap}
+                      selectedCode={selectedCode}
+                      selectedBookmeterId={selectedBookmeterId}
+                      checkedCodes={checkedCodes}
+                      scrollContainerRef={libraryPaneRef}
+                      onSelect={handleSelectNovel}
+                      onSelectBookmeter={handleSelectBookmeter}
+                      onToggleCheck={toggleCheck}
+                    />
+                  </Suspense>
                 )}
               </main>
 

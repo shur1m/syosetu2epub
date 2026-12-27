@@ -890,15 +890,35 @@ button {
   contain: layout style;
 }
 
-/* Defer off-screen layout/paint strictly for below-the-fold cards */
-.book-card:nth-child(n + 13) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 158px auto 310px;
+.book-grid-virtual-host {
+  width: 100%;
+  contain: layout style;
 }
 
-@supports not (content-visibility: auto) {
-  .book-card:nth-child(n + 13) {
-    contain: layout style;
+.book-card-skeleton {
+  pointer-events: none;
+  cursor: default;
+}
+
+.skeleton-pulse {
+  background: var(--bg-surface-muted);
+  animation: skeletonPulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-line {
+  height: 12px;
+  border-radius: 4px;
+  background: var(--bg-surface-muted);
+  animation: skeletonPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes skeletonPulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
   }
 }
 
@@ -1131,6 +1151,7 @@ button {
   font-weight: 600;
   color: var(--ink-primary);
   line-height: 1.4;
+  min-height: 2.8em;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1146,6 +1167,8 @@ button {
 
 .book-card-author {
   font-size: 11.5px;
+  line-height: 1.45;
+  min-height: 1.45em;
   color: var(--ink-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1174,8 +1197,10 @@ button {
 .book-card-footer {
   margin-top: auto;
   padding-top: 6px;
+  min-height: 31px;
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   gap: 5px;
 }
 
@@ -1246,11 +1271,6 @@ button {
 .book-table tbody tr {
   cursor: pointer;
   transition: background 0.12s ease;
-}
-
-.book-table tbody tr:nth-child(n + 20) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 71px;
 }
 
 .book-table tbody tr:hover {

@@ -451,13 +451,15 @@ export function createBrowserPreviewApi(): DesktopAPI {
       };
     },
     checkAllUpdates: async () =>
-      novels.map((n) => ({
-        seriesCode: n.seriesCode,
-        title: n.customTitle || n.title,
-        previousTotal: n.totalRemoteChapters,
-        newTotal: n.totalRemoteChapters,
-        newChapters: Math.max(0, n.totalRemoteChapters - n.cachedChapters),
-      })),
+      novels
+        .filter((n) => n.readingStatus !== 'completed')
+        .map((n) => ({
+          seriesCode: n.seriesCode,
+          title: n.customTitle || n.title,
+          previousTotal: n.totalRemoteChapters,
+          newTotal: n.totalRemoteChapters,
+          newChapters: Math.max(0, n.totalRemoteChapters - n.cachedChapters),
+        })),
     updateNovelMeta: async (code, patch) => {
       const idx = novels.findIndex((n) => n.seriesCode === code);
       if (idx < 0) throw new Error('Not found');

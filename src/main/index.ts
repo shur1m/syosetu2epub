@@ -25,7 +25,7 @@ import { CoverService, getMimeTypeForPath } from './services/coverService';
 import { DownloadManager } from './services/downloadManager';
 import { KoboService } from './services/koboService';
 import { LibraryStore } from './services/libraryStore';
-import { sanitizeFilename } from './services/paths';
+import { migrateLegacyChapterCacheAsync, sanitizeFilename } from './services/paths';
 import { SyosetuDiscoveryService } from './services/syosetuDiscoveryService';
 
 const BOOKMETER_PARTITION = 'persist:bookmeter';
@@ -56,27 +56,26 @@ let koboStartTimer: NodeJS.Timeout | null = null;
 let bookmeterSyncTimer: NodeJS.Timeout | null = null;
 let bookmeterStartTimer: NodeJS.Timeout | null = null;
 let reconcileTimer: NodeJS.Timeout | null = null;
+let fullLoadWarmTimer: NodeJS.Timeout | null = null;
+let legacyMigrateTimer: NodeJS.Timeout | null = null;
 let lastKoboSignature = '';
 let lastKoboDevices: KoboDevice[] | null = null;
+let lastKoboScanAt = 0;
 let koboPollInFlight: Promise<KoboDevice[]> | null = null;
 
 const coverVersionMap = new Map<string, number>();
-let coverVersionSeed = Date.now();
 
-function bumpCoverVersion(seriesCode: string): void {
-  coverVersionSeed += 1;
-  coverVersionMap.set(seriesCode, coverVersionSeed);
+function bumpCoverVersion(seriesCode: string): number {
+  const version = Date.now();
+  coverVersionMap.set(seriesCode, version);
+  return version;
 }
 
 function buildCoverUrlForNovel(novel: NovelRecord): string | undefined {
   if (!novel.coverPath) return undefined;
   const fileName = path.basename(novel.coverPath);
   if (!fileName) return undefined;
-  let version = coverVersionMap.get(novel.seriesCode);
-  if (version === undefined) {
-    version = coverVersionSeed;
-    coverVersionMap.set(novel.seriesCode, version);
-  }
+  const version = coverVersionMap.get(novel.seriesCode) ?? novel.coverUpdatedAt ?? 1;
   return `${COVER_PROTOCOL}://local/${encodeURIComponent(fileName)}?v=${version}`;
 }
 
@@ -610,6 +609,7 @@ function startBookmeterAutoSync(): void {
     try {
       const settings = store.getSettings();
       if (!settings.bookmeterAutoSync) return;
+      await bookmeterService.ready();
       const status = bookmeterService.getStatus();
       if (!status.userId) return;
       await bookmeterService.syncShelves(status.userId);
@@ -619,7 +619,7 @@ function startBookmeterAutoSync(): void {
     }
   };
 
-  bookmeterStartTimer = setTimeout(runAutoSync, 4500);
+  bookmeterStartTimer = setTimeout(runAutoSync, 8000);
   bookmeterSyncTimer = setInterval(runAutoSync, 30 * 60 * 1000);
 }
 
@@ -766,12 +766,16 @@ function buildAppMenu(): void {
 
 let connectedKoboMounts = new Set<string>();
 
-function detectKoboDevicesDeduped(): Promise<KoboDevice[]> {
+function detectKoboDevicesDeduped(allowCached = false): Promise<KoboDevice[]> {
+  if (allowCached && lastKoboDevices && Date.now() - lastKoboScanAt < 2500) {
+    return Promise.resolve(lastKoboDevices);
+  }
   if (!koboPollInFlight) {
     koboPollInFlight = koboService
       .detectDevices()
       .then((devices) => {
         lastKoboDevices = devices;
+        lastKoboScanAt = Date.now();
         return devices;
       })
       .finally(() => {
@@ -805,6 +809,7 @@ function startKoboPolling(): void {
 
       // Auto-sync reading progress from each newly connected Kobo
       if (newlyConnected.length > 0 && store.getSettings().autoSyncKoboProgressOnConnect) {
+        await store.ensureFullLoadedAsync();
         for (const dev of newlyConnected) {
           if (dev.hasDatabase) {
             try {
@@ -832,17 +837,25 @@ function startKoboPolling(): void {
   koboStartTimer = setTimeout(() => {
     poll();
     koboPollTimer = setInterval(poll, 6000);
-  }, 800);
+  }, 2500);
 }
 
 function registerIpcHandlers(): void {
   // Library
-  ipcMain.handle('library:list', () => store.listNovelSummaries(buildCoverUrlForNovel));
-  ipcMain.handle('library:get', (_e, seriesCode: string) => withCoverUrl(store.getNovel(seriesCode)));
-  ipcMain.handle('library:preview', (_e, urlOrCode: string, sourceSiteHint?: 'ncode' | 'novel18') =>
-    downloadManager.previewNovel(urlOrCode, sourceSiteHint)
-  );
+  ipcMain.handle('library:list', async () => {
+    await store.initSummariesAsync();
+    return store.listNovelSummaries(buildCoverUrlForNovel);
+  });
+  ipcMain.handle('library:get', async (_e, seriesCode: string) => {
+    await store.ensureFullLoadedAsync();
+    return withCoverUrl(store.getNovel(seriesCode));
+  });
+  ipcMain.handle('library:preview', async (_e, urlOrCode: string, sourceSiteHint?: 'ncode' | 'novel18') => {
+    await store.ensureFullLoadedAsync();
+    return downloadManager.previewNovel(urlOrCode, sourceSiteHint);
+  });
   ipcMain.handle('library:add', async (_e, req: AddNovelRequest) => {
+    await store.ensureFullLoadedAsync();
     try {
       return withCoverUrl(await downloadManager.addNovel(req));
     } finally {
@@ -850,6 +863,7 @@ function registerIpcHandlers(): void {
     }
   });
   ipcMain.handle('library:continue', async (_e, req: ContinueDownloadRequest) => {
+    await store.ensureFullLoadedAsync();
     try {
       return withCoverUrl(await downloadManager.continueDownload(req));
     } finally {
@@ -860,27 +874,32 @@ function registerIpcHandlers(): void {
     downloadManager.cancelDownload(seriesCode);
   });
   ipcMain.handle('library:checkOne', async (_e, seriesCode: string) => {
+    await store.ensureFullLoadedAsync();
     const res = await downloadManager.checkNovelUpdates(seriesCode);
     notifyLibraryChanged();
     return res;
   });
   ipcMain.handle('library:checkAll', async () => {
+    await store.ensureFullLoadedAsync();
     const res = await downloadManager.checkAllUpdates();
     notifyLibraryChanged();
     return res;
   });
-  ipcMain.handle('library:updateMeta', (_e, seriesCode: string, patch: Partial<NovelRecord>) => {
+  ipcMain.handle('library:updateMeta', async (_e, seriesCode: string, patch: Partial<NovelRecord>) => {
+    await store.ensureFullLoadedAsync();
     const res = withCoverUrl(store.patchNovel(seriesCode, patch));
     notifyLibraryChanged();
     return res;
   });
-  ipcMain.handle('library:clearCache', (_e, seriesCode: string) => {
+  ipcMain.handle('library:clearCache', async (_e, seriesCode: string) => {
+    await store.ensureFullLoadedAsync();
     downloadManager.cancelDownload(seriesCode);
     const res = withCoverUrl(store.clearNovelCache(seriesCode));
     notifyLibraryChanged();
     return res;
   });
-  ipcMain.handle('library:delete', (_e, seriesCode: string, deleteFiles: boolean) => {
+  ipcMain.handle('library:delete', async (_e, seriesCode: string, deleteFiles: boolean) => {
+    await store.ensureFullLoadedAsync();
     store.deleteNovel(seriesCode, deleteFiles);
     notifyLibraryChanged();
   });
@@ -894,6 +913,7 @@ function registerIpcHandlers(): void {
       format?: ExportFormat,
       customRange?: { minChapter?: number; maxChapter?: number }
     ) => {
+      await store.ensureFullLoadedAsync();
       const novel = store.getNovel(seriesCode);
       if (!novel) throw new Error(`Novel "${seriesCode}" not found.`);
       const fmt = format || novel.buildOptions.preferredFormat;
@@ -971,6 +991,7 @@ function registerIpcHandlers(): void {
       format: ExportFormat,
       customRange?: { minChapter?: number; maxChapter?: number }
     ) => {
+      await store.ensureFullLoadedAsync();
       const novel = store.getNovel(seriesCode);
       if (!novel) throw new Error(`Novel "${seriesCode}" not found.`);
       const ext = format === 'kepub' ? '.kepub.epub' : '.epub';
@@ -1065,6 +1086,7 @@ function registerIpcHandlers(): void {
 
   // Covers
   ipcMain.handle('cover:pick', async (_e, seriesCode: string) => {
+    await store.ensureFullLoadedAsync();
     const picked = await dialog.showOpenDialog(mainWindow!, {
       title: 'Select Book Cover Image',
       properties: ['openFile'],
@@ -1076,37 +1098,49 @@ function registerIpcHandlers(): void {
       seriesCode,
       picked.filePaths[0]
     );
-    bumpCoverVersion(seriesCode);
-    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath }));
+    const version = bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(
+      store.patchNovel(seriesCode, { coverPath: savedPath, coverUpdatedAt: version })
+    );
     notifyLibraryChanged();
     return updated;
   });
 
-  ipcMain.handle('cover:setPath', (_e, seriesCode: string, filePath: string) => {
+  ipcMain.handle('cover:setPath', async (_e, seriesCode: string, filePath: string) => {
+    await store.ensureFullLoadedAsync();
     const savedPath = coverService.saveCoverFromFile(store.getLibraryPaths(), seriesCode, filePath);
-    bumpCoverVersion(seriesCode);
-    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath }));
+    const version = bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(
+      store.patchNovel(seriesCode, { coverPath: savedPath, coverUpdatedAt: version })
+    );
     notifyLibraryChanged();
     return updated;
   });
 
-  ipcMain.handle('cover:setDataUrl', (_e, seriesCode: string, dataUrl: string) => {
+  ipcMain.handle('cover:setDataUrl', async (_e, seriesCode: string, dataUrl: string) => {
+    await store.ensureFullLoadedAsync();
     const savedPath = coverService.saveCoverFromDataUrl(store.getLibraryPaths(), seriesCode, dataUrl);
-    bumpCoverVersion(seriesCode);
-    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath }));
+    const version = bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(
+      store.patchNovel(seriesCode, { coverPath: savedPath, coverUpdatedAt: version })
+    );
     notifyLibraryChanged();
     return updated;
   });
 
   ipcMain.handle('cover:setUrl', async (_e, seriesCode: string, imageUrl: string) => {
+    await store.ensureFullLoadedAsync();
     const savedPath = await coverService.saveCoverFromUrl(store.getLibraryPaths(), seriesCode, imageUrl);
-    bumpCoverVersion(seriesCode);
-    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath }));
+    const version = bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(
+      store.patchNovel(seriesCode, { coverPath: savedPath, coverUpdatedAt: version })
+    );
     notifyLibraryChanged();
     return updated;
   });
 
-  ipcMain.handle('cover:generate', (_e, seriesCode: string, palette: CoverPalette) => {
+  ipcMain.handle('cover:generate', async (_e, seriesCode: string, palette: CoverPalette) => {
+    await store.ensureFullLoadedAsync();
     const novel = store.getNovel(seriesCode);
     if (!novel) throw new Error(`Novel "${seriesCode}" not found.`);
     const savedPath = coverService.saveGeneratedSvgCover(
@@ -1116,47 +1150,70 @@ function registerIpcHandlers(): void {
       novel.author,
       palette
     );
-    bumpCoverVersion(seriesCode);
-    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: savedPath, coverPalette: palette }));
+    const version = bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(
+      store.patchNovel(seriesCode, {
+        coverPath: savedPath,
+        coverPalette: palette,
+        coverUpdatedAt: version,
+      })
+    );
     notifyLibraryChanged();
     return updated;
   });
 
-  ipcMain.handle('cover:remove', (_e, seriesCode: string) => {
+  ipcMain.handle('cover:remove', async (_e, seriesCode: string) => {
+    await store.ensureFullLoadedAsync();
     coverService.removeCover(store.getLibraryPaths(), seriesCode);
-    bumpCoverVersion(seriesCode);
-    const updated = withCoverUrl(store.patchNovel(seriesCode, { coverPath: undefined }));
+    const version = bumpCoverVersion(seriesCode);
+    const updated = withCoverUrl(
+      store.patchNovel(seriesCode, { coverPath: undefined, coverUpdatedAt: version })
+    );
     notifyLibraryChanged();
     return updated;
   });
 
-  ipcMain.handle('cover:getDataUrl', (_e, seriesCode: string) => {
+  ipcMain.handle('cover:getDataUrl', async (_e, seriesCode: string) => {
+    await store.ensureFullLoadedAsync();
     const novel = store.getNovel(seriesCode);
     return coverService.readCoverAsDataUrl(novel?.coverPath);
   });
 
   // Reader
-  ipcMain.handle('reader:getChapter', (_e, seriesCode: string, chapterIndex: number) =>
-    downloadManager.getChapterContent(seriesCode, chapterIndex)
-  );
+  ipcMain.handle('reader:getChapter', async (_e, seriesCode: string, chapterIndex: number) => {
+    await store.ensureFullLoadedAsync();
+    return downloadManager.getChapterContent(seriesCode, chapterIndex);
+  });
 
   // Discovery & Recommendations
-  ipcMain.handle('discover:search', (_e, query: DiscoverQuery) => discoveryService.search(query));
+  ipcMain.handle('discover:search', async (_e, query: DiscoverQuery) => {
+    await store.initSummariesAsync();
+    return discoveryService.search(query);
+  });
   ipcMain.handle(
     'discover:recommendations',
-    (_e, reqOrSite?: 'ncode' | 'novel18' | SyosetuRecommendationRequest) =>
-      discoveryService.getPersonalizedRecommendations(reqOrSite)
+    async (_e, reqOrSite?: 'ncode' | 'novel18' | SyosetuRecommendationRequest) => {
+      await store.ensureFullLoadedAsync();
+      return discoveryService.getPersonalizedRecommendations(reqOrSite);
+    }
   );
-  ipcMain.handle('books:recommendations', (_e, req?: BookRecommendationRequest) =>
-    bookRecommendationService.getRecommendations(req)
-  );
+  ipcMain.handle('books:recommendations', async (_e, req?: BookRecommendationRequest) => {
+    await bookmeterService.ready();
+    return bookRecommendationService.getRecommendations(req);
+  });
   ipcMain.handle('books:resolveBookmeter', (_e, title: string, author?: string) =>
     bookRecommendationService.resolveBookmeterBook(title, author)
   );
 
   // Bookmeter (読書メーター)
-  ipcMain.handle('bookmeter:status', () => bookmeterService.getStatus());
-  ipcMain.handle('bookmeter:books', () => bookmeterService.listBooks());
+  ipcMain.handle('bookmeter:status', async () => {
+    await bookmeterService.ready();
+    return bookmeterService.getStatus();
+  });
+  ipcMain.handle('bookmeter:books', async () => {
+    await bookmeterService.ready();
+    return bookmeterService.listBooks();
+  });
   ipcMain.handle('bookmeter:sync', async (_e, userId?: string) => {
     const res = await bookmeterService.syncShelves(userId);
     notifyBookmeterChanged();
@@ -1164,15 +1221,17 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('bookmeter:signIn', () => openBookmeterLoginWindow());
   ipcMain.handle('bookmeter:signOut', async () => {
+    await bookmeterService.ready();
     const ses = session.fromPartition(BOOKMETER_PARTITION);
     await ses.clearStorageData({ storages: ['cookies'] });
     const status = bookmeterService.setSessionAccount({ isSignedIn: false });
     notifyBookmeterChanged();
     return status;
   });
-  ipcMain.handle('bookmeter:search', (_e, keyword: string, page?: number) =>
-    bookmeterService.searchBooks(keyword, page)
-  );
+  ipcMain.handle('bookmeter:search', async (_e, keyword: string, page?: number) => {
+    await bookmeterService.ready();
+    return bookmeterService.searchBooks(keyword, page);
+  });
   ipcMain.handle('bookmeter:recommendations', () => bookmeterService.getRecommendations());
   ipcMain.handle(
     'bookmeter:setShelf',
@@ -1187,23 +1246,29 @@ function registerIpcHandlers(): void {
       return res;
     }
   );
-  ipcMain.handle('bookmeter:remove', (_e, bookId: string) => {
+  ipcMain.handle('bookmeter:remove', async (_e, bookId: string) => {
+    await bookmeterService.ready();
     bookmeterService.removeBook(bookId);
     notifyBookmeterChanged();
   });
 
   // Kobo
-  ipcMain.handle('kobo:detect', () => detectKoboDevicesDeduped());
-  ipcMain.handle('kobo:books', (_e, mountPath: string) => koboService.readKoboBooks(mountPath));
+  ipcMain.handle('kobo:detect', () => detectKoboDevicesDeduped(true));
+  ipcMain.handle('kobo:books', async (_e, mountPath: string) => {
+    await store.ensureFullLoadedAsync();
+    return koboService.readKoboBooks(mountPath);
+  });
   ipcMain.handle(
     'kobo:send',
     async (_e, seriesCodes: string[], mountPath: string, format?: ExportFormat) => {
+      await store.ensureFullLoadedAsync();
       const res = await koboService.sendToKobo(seriesCodes, mountPath, format);
       notifyLibraryChanged();
       return res;
     }
   );
   ipcMain.handle('kobo:syncProgress', async (_e, mountPath: string) => {
+    await store.ensureFullLoadedAsync();
     const res = await koboService.syncProgressFromKobo(mountPath);
     notifyLibraryChanged();
     return res;
@@ -1211,7 +1276,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('kobo:eject', async (_e, mountPath: string) => {
     const res = await koboService.ejectDevice(mountPath);
     // Refresh device list immediately after eject
-    const devices: KoboDevice[] = await detectKoboDevicesDeduped();
+    const devices: KoboDevice[] = await detectKoboDevicesDeduped(false);
     lastKoboSignature = JSON.stringify(
       devices.map((d) => `${d.mountPath}:${d.freeBytes || 0}:${d.hasDatabase}`)
     );
@@ -1241,6 +1306,7 @@ function registerIpcHandlers(): void {
     return res.filePaths[0];
   });
   ipcMain.handle('library:importCli', async (_e, folderPath?: string) => {
+    await store.ensureFullLoadedAsync();
     let targetDir = folderPath;
     if (!targetDir) {
       const picked = await dialog.showOpenDialog(mainWindow!, {
@@ -1257,6 +1323,7 @@ function registerIpcHandlers(): void {
     return result;
   });
   ipcMain.handle('library:exportBackup', async () => {
+    await Promise.all([store.ensureFullLoadedAsync(), bookmeterService.ready()]);
     const dateStamp = new Date().toISOString().slice(0, 10);
     const saveRes = await dialog.showSaveDialog(mainWindow!, {
       title: 'Export Reading List Backup (JSON)',
@@ -1270,6 +1337,7 @@ function registerIpcHandlers(): void {
     return { outputPath: saveRes.filePath };
   });
   ipcMain.handle('library:importBackup', async (_e, filePath?: string) => {
+    await Promise.all([store.ensureFullLoadedAsync(), bookmeterService.ready()]);
     let targetPath = filePath;
     if (!targetPath) {
       const picked = await dialog.showOpenDialog(mainWindow!, {
@@ -1317,7 +1385,9 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(() => {
-  store = new LibraryStore();
+  // Defer heavy disk reads (library.json, bookmeter.json, legacy cache migration)
+  // so BrowserWindow is created and shown immediately without blocking startup.
+  store = new LibraryStore(undefined, { deferLoad: true });
   coverService = new CoverService();
   downloadManager = new DownloadManager(store);
   koboService = new KoboService(store);
@@ -1325,6 +1395,7 @@ app.whenReady().then(() => {
   bookmeterService = new BookmeterService(store, {
     cookieProvider: getBookmeterCookieHeader,
     remoteShelfPusher: pushBookmeterShelfViaBrowser,
+    deferLoad: true,
   });
   bookRecommendationService = new BookRecommendationService(bookmeterService);
 
@@ -1337,9 +1408,23 @@ app.whenReady().then(() => {
   buildAppMenu();
   createWindow();
 
+  // Start async loading of fast summary index & Bookmeter store in parallel with renderer boot
+  void store.initSummariesAsync().catch(() => {});
+  void bookmeterService.initAsync().catch(() => {});
+
+  // Warm full chapter metadata asynchronously once initial paint settles
+  fullLoadWarmTimer = setTimeout(() => {
+    void store.ensureFullLoadedAsync().catch(() => {});
+  }, 1800);
+
   // Defer background I/O tasks until after the window has launched and rendered
   startKoboPolling();
   startBookmeterAutoSync();
+
+  legacyMigrateTimer = setTimeout(() => {
+    void migrateLegacyChapterCacheAsync(store.getLibraryPaths()).catch(() => {});
+  }, 4000);
+
   reconcileTimer = setTimeout(() => {
     store
       .reconcileAllCachedCountsAsync()
@@ -1349,7 +1434,7 @@ app.whenReady().then(() => {
       .catch(() => {
         // ignore background reconciliation errors
       });
-  }, 2500);
+  }, 6000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -1378,6 +1463,14 @@ app.on('window-all-closed', () => {
   if (reconcileTimer) {
     clearTimeout(reconcileTimer);
     reconcileTimer = null;
+  }
+  if (fullLoadWarmTimer) {
+    clearTimeout(fullLoadWarmTimer);
+    fullLoadWarmTimer = null;
+  }
+  if (legacyMigrateTimer) {
+    clearTimeout(legacyMigrateTimer);
+    legacyMigrateTimer = null;
   }
   for (const state of progressThrottleState.values()) {
     if (state.timer) clearTimeout(state.timer);
