@@ -210,6 +210,7 @@ export type RemoteShelfPusher = (params: {
   bookId: string;
   shelf: BookmeterShelf;
   review?: string;
+  userId?: string;
 }) => Promise<{
   syncedToRemote: boolean;
   requiresSignIn?: boolean;
@@ -768,6 +769,7 @@ export class BookmeterService {
             bookId: book.bookId,
             shelf,
             review,
+            userId: this.state.userId || this.store.getSettings().bookmeterUserId || undefined,
           });
           syncedToRemote = pushOutcome.syncedToRemote;
           requiresSignIn = Boolean(pushOutcome.requiresSignIn);

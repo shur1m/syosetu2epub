@@ -333,6 +333,7 @@ describe('BookmeterService', () => {
       bookId: '12345',
       shelf: 'read',
       review: '面白かった',
+      userId: '555',
     });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(res.syncedToRemote).toBe(true);

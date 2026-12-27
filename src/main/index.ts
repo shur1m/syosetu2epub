@@ -145,16 +145,17 @@ async function pushBookmeterShelfViaBrowser(params: {
   bookId: string;
   shelf: BookmeterShelf;
   review?: string;
+  userId?: string;
 }): Promise<{ syncedToRemote: boolean; requiresSignIn?: boolean; message: string }> {
-  const { bookId, shelf, review } = params;
+  const { bookId, shelf, review, userId } = params;
   const bookUrl = `https://bookmeter.com/books/${bookId}`;
 
   return new Promise((resolve) => {
     let finished = false;
     const win = new BrowserWindow({
       show: false,
-      width: 1024,
-      height: 800,
+      width: 1120,
+      height: 860,
       webPreferences: {
         partition: BOOKMETER_PARTITION,
         contextIsolation: true,
@@ -182,7 +183,7 @@ async function pushBookmeterShelfViaBrowser(params: {
         requiresSignIn: false,
         message: 'Saved locally (Bookmeter page timed out).',
       });
-    }, 18000);
+    }, 20000);
 
     win.webContents.once('did-fail-load', (_e, _code, desc) => {
       done({
@@ -206,25 +207,41 @@ async function pushBookmeterShelfViaBrowser(params: {
 
         const script = `
           (async () => {
+            const bookId = ${JSON.stringify(String(bookId))};
             const shelf = ${JSON.stringify(shelf)};
             const reviewText = ${JSON.stringify((review || '').trim())};
+            let userId = ${JSON.stringify(userId || '')};
             const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-            // Check signed-in state
-            const hasUserLink = Boolean(document.querySelector('a[href^="/users/"]'));
+            // Detect signed-in user from header/profile links
+            const userLink = document.querySelector('a[href^="/users/"]');
+            if (!userId && userLink) {
+              const m = /\\/users\\/(\\d+)/.exec(userLink.getAttribute('href') || '');
+              if (m) userId = m[1];
+            }
             const hasLoginLink = Boolean(document.querySelector('a[href="/login"], a[href*="/login?"]'));
-            if (!hasUserLink && hasLoginLink) {
+            if (!userLink && hasLoginLink) {
               return { status: 'not_signed_in' };
             }
 
-            // Record non-GET fetch/XHR responses triggered by clicking Bookmeter's own UI
+            // Only record non-GET fetch/XHR requests sent to bookmeter.com itself (ignore analytics/ads)
+            const isBookmeterUrl = (rawUrl) => {
+              try {
+                const u = new URL(String(rawUrl || ''), location.origin);
+                return u.hostname === 'bookmeter.com' || u.hostname.endsWith('.bookmeter.com');
+              } catch {
+                return false;
+              }
+            };
+
             const mutations = [];
             const origFetch = window.fetch;
             window.fetch = async function(...args) {
-              const method = ((args[1] && args[1].method) || 'GET').toUpperCase();
+              const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+              const method = ((args[1] && args[1].method) || (args[0] && args[0].method) || 'GET').toUpperCase();
               const res = await origFetch.apply(this, args);
-              if (method !== 'GET' && method !== 'HEAD') {
-                mutations.push({ url: res.url, status: res.status, ok: res.ok });
+              if (method !== 'GET' && method !== 'HEAD' && isBookmeterUrl(res.url || reqUrl)) {
+                mutations.push({ url: res.url || reqUrl, method, status: res.status, ok: res.ok });
               }
               return res;
             };
@@ -236,10 +253,11 @@ async function pushBookmeterShelfViaBrowser(params: {
               return origOpen.call(this, method, url, ...rest);
             };
             XMLHttpRequest.prototype.send = function(...args) {
-              if (this.__bmMethod && this.__bmMethod !== 'GET' && this.__bmMethod !== 'HEAD') {
+              if (this.__bmMethod && this.__bmMethod !== 'GET' && this.__bmMethod !== 'HEAD' && isBookmeterUrl(this.__bmUrl)) {
                 this.addEventListener('loadend', () => {
                   mutations.push({
                     url: this.__bmUrl,
+                    method: this.__bmMethod,
                     status: this.status,
                     ok: this.status >= 200 && this.status < 400,
                   });
@@ -248,36 +266,94 @@ async function pushBookmeterShelfViaBrowser(params: {
               return origSend.apply(this, args);
             };
 
-            const matchesShelfLabel = (text, targetShelf) => {
-              const t = text.replace(/\\s+/g, '');
-              if (!t || t.length > 24) return false;
-              if (targetShelf === 'read') return t.includes('読んだ') && !t.includes('読みたい') && !t.includes('感想');
-              if (targetShelf === 'reading') return t.includes('読んでる') || t.includes('読んでいる');
-              if (targetShelf === 'stacked') return t.includes('積読');
-              if (targetShelf === 'wish') return t.includes('読みたい');
-              return false;
-            };
-
-            const findShelfButton = () => {
-              const scopes = [
-                document.querySelector('.action__register, .bm-details-side, .book-actions, .detail__actions, main'),
-                document.body,
-              ].filter(Boolean);
-
-              for (const scope of scopes) {
-                const candidates = Array.from(scope.querySelectorAll('button, a, [role="button"], input[type="submit"]'));
-                const matched = candidates.find((el) => {
-                  const rect = el.getBoundingClientRect();
-                  if (rect.width === 0 && rect.height === 0) return false;
-                  const txt = (el.textContent || el.getAttribute('value') || el.getAttribute('aria-label') || '').trim();
-                  return matchesShelfLabel(txt, shelf);
-                });
-                if (matched) return matched;
-              }
+            const shelfKindFromText = (text) => {
+              const t = String(text || '').replace(/\\s+/g, '');
+              if (!t || t.length > 22) return null;
+              if (t.includes('感想') || t.includes('レビュー') || t.includes('本棚')) return null;
+              if (t.includes('読みたい')) return 'wish';
+              if (t.includes('積読')) return 'stacked';
+              if (t.includes('読んでる') || t.includes('読んでいる')) return 'reading';
+              if (t.includes('読んだ')) return 'read';
               return null;
             };
 
-            // Wait up to 4.5s for React buttons to mount
+            const isNavOrExcluded = (el) => {
+              if (el.closest('header, nav, footer, .header, .global-header, .bm-header')) return true;
+              if (el.tagName === 'A') {
+                const href = el.getAttribute('href') || '';
+                const isActionLink =
+                  el.hasAttribute('data-method') ||
+                  el.hasAttribute('data-remote') ||
+                  href === '' ||
+                  href === '#' ||
+                  href.startsWith('javascript:');
+                if (!isActionLink && /^\\/?(users|rankings|search|help|login|communities|events)/i.test(href)) {
+                  return true;
+                }
+              }
+              const rect = el.getBoundingClientRect();
+              return rect.width === 0 && rect.height === 0;
+            };
+
+            // Find the real registration action group containing the 4 shelf buttons together
+            const findShelfButton = () => {
+              const allClickables = Array.from(
+                document.querySelectorAll('button, [role="button"], input[type="submit"], a')
+              ).filter((el) => !isNavOrExcluded(el));
+
+              const tagged = allClickables
+                .map((el) => ({
+                  el,
+                  kind: shelfKindFromText(
+                    el.textContent || el.getAttribute('value') || el.getAttribute('aria-label') || ''
+                  ),
+                }))
+                .filter((x) => x.kind !== null);
+
+              // Group by nearest shared container that holds at least 3 distinct shelf kinds
+              let bestGroup = null;
+              let bestSize = Infinity;
+              for (const item of tagged) {
+                let parent = item.el.parentElement;
+                for (let depth = 0; depth < 5 && parent && parent !== document.body; depth++) {
+                  const inside = tagged.filter((t) => parent.contains(t.el));
+                  const kinds = new Set(inside.map((t) => t.kind));
+                  if (kinds.size >= 3) {
+                    const descCount = parent.querySelectorAll('*').length;
+                    if (descCount < bestSize) {
+                      bestSize = descCount;
+                      bestGroup = inside;
+                    }
+                    break;
+                  }
+                  parent = parent.parentElement;
+                }
+              }
+
+              const pool = bestGroup || tagged;
+              // Prefer actual <button> over <a> if multiple match
+              const matches = pool.filter((t) => t.kind === shelf);
+              const btnFirst = matches.find((t) => t.el.tagName === 'BUTTON' || t.el.getAttribute('role') === 'button');
+              return (btnFirst || matches[0] || null)?.el || null;
+            };
+
+            const verifyOnShelfJson = async () => {
+              if (!userId) return null;
+              try {
+                const r = await origFetch(
+                  '/users/' + userId + '/books/' + shelf + '.json?offset=0&limit=30',
+                  { credentials: 'include', headers: { Accept: 'application/json' } }
+                );
+                if (!r.ok) return null;
+                const d = await r.json();
+                const list = Array.isArray(d) ? d : Array.isArray(d && d.resources) ? d.resources : [];
+                return list.some((it) => String((it && it.book && it.book.id) || (it && it.book_id) || (it && it.id) || '') === bookId);
+              } catch {
+                return null;
+              }
+            };
+
+            // Wait up to 4.5s for Bookmeter's React buttons to render
             let btn = null;
             for (let i = 0; i < 30; i++) {
               btn = findShelfButton();
@@ -289,66 +365,67 @@ async function pushBookmeterShelfViaBrowser(params: {
               return { status: 'button_not_found' };
             }
 
-            const isAlreadyActive = (el) => {
-              const cls = String(el.className || '');
-              const txt = (el.textContent || '').trim();
-              return (
-                el.getAttribute('aria-pressed') === 'true' ||
-                /\\b(active|selected|is-active|registered|done)\\b/i.test(cls) ||
-                txt.includes('解除') ||
-                txt.includes('登録済')
-              );
-            };
+            // Click the shelf button
+            btn.click();
 
-            const wasActive = isAlreadyActive(btn);
-            if (!wasActive) {
-              btn.click();
-              // Wait up to 3.5s for Bookmeter's own request to complete
-              for (let i = 0; i < 24; i++) {
-                await wait(150);
-                if (location.pathname.includes('/login')) {
-                  return { status: 'not_signed_in' };
-                }
-                if (mutations.length > 0) {
-                  await wait(250);
-                  break;
-                }
-                if (isAlreadyActive(btn)) {
-                  break;
-                }
+            // Wait up to 3.5s for either a bookmeter.com mutation OR a modal/form to open
+            let modalForm = null;
+            for (let i = 0; i < 24; i++) {
+              await wait(150);
+              if (location.pathname.includes('/login')) {
+                return { status: 'not_signed_in' };
+              }
+              if (mutations.length > 0) {
+                await wait(300);
+                break;
+              }
+              const visibleModal = document.querySelector(
+                '.modal form, [role="dialog"] form, .bm-modal form, .modal textarea, [role="dialog"] textarea'
+              );
+              if (visibleModal) {
+                modalForm = visibleModal.closest('form') || visibleModal.closest('.modal, [role="dialog"], .bm-modal');
+                break;
               }
             }
 
-            // If shelf is 'read' and user provided a review, try filling the review textarea if present
-            if (shelf === 'read' && reviewText) {
-              let ta = null;
-              for (let i = 0; i < 12; i++) {
-                ta = document.querySelector(
-                  'textarea[name*="content"], textarea[placeholder*="感想"], .modal textarea, form textarea'
+            // Handle modal/review form if it opened (either for confirmation or for 'read' review)
+            if (!modalForm && shelf === 'read' && reviewText) {
+              for (let i = 0; i < 10; i++) {
+                const ta = document.querySelector(
+                  'textarea[name*="content"], textarea[placeholder*="感想"], .modal textarea, [role="dialog"] textarea'
                 );
-                if (ta) break;
+                if (ta) {
+                  modalForm = ta.closest('form') || ta.closest('.modal, [role="dialog"], .bm-modal') || ta.parentElement;
+                  break;
+                }
                 await wait(150);
               }
-              if (ta) {
-                const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-                if (setter) setter.call(ta, reviewText);
-                else ta.value = reviewText;
-                ta.dispatchEvent(new Event('input', { bubbles: true }));
-                ta.dispatchEvent(new Event('change', { bubbles: true }));
-                const form = ta.closest('form') || ta.parentElement?.parentElement;
-                const submitBtn = form?.querySelector('button[type="submit"], input[type="submit"]') ||
-                  Array.from((form || document).querySelectorAll('button')).find((b) =>
-                    /登録|投稿|保存/.test((b.textContent || '').trim())
-                  );
-                if (submitBtn) {
-                  const prevCount = mutations.length;
-                  submitBtn.click();
-                  for (let i = 0; i < 16; i++) {
-                    await wait(150);
-                    if (mutations.length > prevCount) {
-                      await wait(250);
-                      break;
-                    }
+            }
+
+            if (modalForm) {
+              if (shelf === 'read' && reviewText) {
+                const ta = modalForm.querySelector('textarea');
+                if (ta) {
+                  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+                  if (setter) setter.call(ta, reviewText);
+                  else ta.value = reviewText;
+                  ta.dispatchEvent(new Event('input', { bubbles: true }));
+                  ta.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+              }
+              const submitBtn =
+                modalForm.querySelector('button[type="submit"], input[type="submit"]') ||
+                Array.from(modalForm.querySelectorAll('button')).find((b) =>
+                  /登録|追加|投稿|保存/.test((b.textContent || '').trim())
+                );
+              if (submitBtn && (mutations.length === 0 || (shelf === 'read' && reviewText))) {
+                const prevCount = mutations.length;
+                submitBtn.click();
+                for (let i = 0; i < 20; i++) {
+                  await wait(150);
+                  if (mutations.length > prevCount) {
+                    await wait(300);
+                    break;
                   }
                 }
               }
@@ -360,13 +437,20 @@ async function pushBookmeterShelfViaBrowser(params: {
             if (mutations.some((m) => m.status === 401 || m.status === 403)) {
               return { status: 'not_signed_in' };
             }
-            if (mutations.some((m) => m.ok) || wasActive || isAlreadyActive(btn)) {
-              return { status: 'ok', mutations };
+
+            // Ground-truth check: verify either a bookmeter.com mutation succeeded OR the book now appears in the shelf JSON
+            const verifiedInShelf = await verifyOnShelfJson();
+            if (verifiedInShelf === true || mutations.some((m) => m.ok)) {
+              return { status: 'ok', mutations, verifiedInShelf };
             }
             if (mutations.length > 0) {
-              return { status: 'http_error', code: mutations[mutations.length - 1].status };
+              return { status: 'http_error', code: mutations[mutations.length - 1].status, mutations };
             }
-            return { status: 'no_effect' };
+            return {
+              status: 'not_confirmed',
+              clickedTag: btn.tagName,
+              clickedText: (btn.textContent || '').trim().slice(0, 30),
+            };
           })()
         `;
 
@@ -387,6 +471,8 @@ async function pushBookmeterShelfViaBrowser(params: {
           const detail =
             outcome?.status === 'http_error'
               ? `HTTP ${outcome.code}`
+              : outcome?.clickedText
+              ? `${outcome.status} (${outcome.clickedTag}: "${outcome.clickedText}")`
               : outcome?.status || 'unknown';
           done({
             syncedToRemote: false,
