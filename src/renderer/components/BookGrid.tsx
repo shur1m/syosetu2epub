@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { BookMarked, Check, MessageSquareText, Tablet } from 'lucide-react';
+import { Check, MessageSquareText, Tablet } from 'lucide-react';
 import { BookmeterBook, NovelRecord } from '../../shared/types';
 import { useI18n } from '../i18n/I18nContext';
 import { getCoverTheme } from '../utils/coverRenderer';
-import { getBookmeterShelfBadgeClass, hasNewChaptersUpdate } from '../utils/shelfMapping';
+import { hasNewChaptersUpdate } from '../utils/shelfMapping';
 
 interface BookGridProps {
   novels: NovelRecord[];
@@ -49,7 +49,7 @@ const NovelCard: React.FC<{
 
   return (
     <article
-      className={`book-card ${isSelected ? 'selected' : ''}`}
+      className={`book-card ${isSelected ? 'selected' : ''} ${isChecked ? 'is-checked' : ''}`}
       onClick={() => onSelect(novel.seriesCode)}
     >
       <div className="book-cover-frame">
@@ -79,66 +79,52 @@ const NovelCard: React.FC<{
           </div>
         )}
 
-        <div className="cover-badges">
-          <button
-            type="button"
-            aria-label={displayTitle}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleCheck(novel.seriesCode);
-            }}
-            style={{
-              pointerEvents: 'auto',
-              width: 22,
-              height: 22,
-              borderRadius: 6,
-              border: isChecked ? 'none' : '1.5px solid rgba(255,255,255,0.75)',
-              background: isChecked ? 'var(--accent-indigo)' : 'rgba(18,17,15,0.45)',
-              color: '#fff',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 0,
-            }}
-          >
-            {isChecked && <Check size={13} strokeWidth={3} />}
-          </button>
+        <button
+          type="button"
+          className="cover-check-btn"
+          aria-label={displayTitle}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleCheck(novel.seriesCode);
+          }}
+        >
+          {isChecked && <Check size={12} strokeWidth={3} />}
+        </button>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
-            {newChapters > 0 && (
-              <span className="badge badge-update">
-                {t('badge.newChapters', { count: newChapters })}
-              </span>
-            )}
-            {isOnKobo && (
-              <span className={`badge ${koboNeedsUpdate ? 'badge-kobo-stale' : 'badge-kobo'}`}>
-                <Tablet size={10} />
-                {koboNeedsUpdate ? t('badge.updateKobo') : t('badge.kobo')}
-              </span>
-            )}
+        {newChapters > 0 && (
+          <span
+            className="cover-update-dot"
+            title={t('badge.newChapters', { count: newChapters })}
+            aria-label={t('badge.newChapters', { count: newChapters })}
+          />
+        )}
+
+        {novel.readingPercent > 0 && (
+          <div className="cover-progress-hairline" aria-hidden="true">
+            <div
+              className={`cover-progress-fill ${novel.readingStatus === 'completed' ? 'done' : ''}`}
+              style={{ width: `${Math.min(100, novel.readingPercent)}%` }}
+            />
           </div>
-        </div>
+        )}
       </div>
 
       <div className="book-card-body">
         <div className="book-card-title" title={displayTitle}>
           {displayTitle}
         </div>
-        <div className="book-card-author">{novel.author}</div>
-
-        <div className="book-card-footer">
-          <div className="progress-row">
-            <span>
-              {t('card.chapterProgress', { current: novel.currentChapter, total: totalDenom })}
-            </span>
+        <div className="book-card-meta-row">
+          <span className="book-card-author">{novel.author}</span>
+          <span className="book-card-stat" title={t('card.chapterProgress', { current: novel.currentChapter, total: totalDenom })}>
+            {isOnKobo && (
+              <Tablet
+                size={11}
+                className={`meta-kobo-icon ${koboNeedsUpdate ? 'stale' : ''}`}
+                aria-label={koboNeedsUpdate ? t('badge.updateKobo') : t('badge.kobo')}
+              />
+            )}
             <span>{novel.readingPercent}%</span>
-          </div>
-          <div className="progress-bar">
-            <div
-              className={`progress-fill ${novel.readingStatus === 'completed' ? 'done' : ''}`}
-              style={{ width: `${Math.min(100, novel.readingPercent)}%` }}
-            />
-          </div>
+          </span>
         </div>
       </div>
     </article>
@@ -153,15 +139,6 @@ const BookmeterCard: React.FC<{
 }> = React.memo(function BookmeterCard({ book, isSelected, eagerImage, onSelect }) {
   const { t } = useI18n();
   const [imgFailed, setImgFailed] = useState(false);
-
-  const shelfLabelKey =
-    book.shelf === 'read'
-      ? 'nav.completed'
-      : book.shelf === 'reading'
-      ? 'nav.reading'
-      : book.shelf === 'stacked'
-      ? 'nav.stacked'
-      : 'nav.wish';
 
   return (
     <article
@@ -195,36 +172,20 @@ const BookmeterCard: React.FC<{
             </div>
           </div>
         )}
-
-        <div className="cover-badges">
-          <span className="badge badge-kobo" style={{ pointerEvents: 'none' }}>
-            <BookMarked size={10} />
-            {t('bm.sourceBadge')}
-          </span>
-          <span
-            className={`badge ${getBookmeterShelfBadgeClass(book.shelf)}`}
-            style={{ background: 'rgba(20, 22, 26, 0.86)', color: '#fff' }}
-          >
-            {t(shelfLabelKey)}
-          </span>
-        </div>
       </div>
 
       <div className="book-card-body">
         <div className="book-card-title" title={book.title}>
           {book.title}
         </div>
-        <div className="book-card-author">{book.author}</div>
-
-        <div className="book-card-footer">
-          <div className="progress-row">
-            <span>{book.pageCount ? t('bm.pages', { count: book.pageCount }) : t('bm.sourceBadge')}</span>
+        <div className="book-card-meta-row">
+          <span className="book-card-author">{book.author}</span>
+          <span className="book-card-stat">
             {book.review && (
-              <span title={t('bm.hasReview')} style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                <MessageSquareText size={11} />
-              </span>
+              <MessageSquareText size={11} aria-label={t('bm.hasReview')} />
             )}
-          </div>
+            <span>{book.pageCount ? t('bm.pages', { count: book.pageCount }) : t('bm.sourceBadge')}</span>
+          </span>
         </div>
       </div>
     </article>

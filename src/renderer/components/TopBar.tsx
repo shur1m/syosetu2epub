@@ -116,12 +116,6 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
             type="button"
             id="btn-theme-menu"
             className="icon-btn"
-            style={{
-              border: '1px solid var(--border-subtle)',
-              background: 'var(--bg-surface)',
-              width: 34,
-              height: 34,
-            }}
             title={t('topbar.switchTheme')}
             aria-label={t('topbar.switchTheme')}
             onClick={() => setShowThemeMenu((v) => !v)}
@@ -178,9 +172,10 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
         <button
           type="button"
           id="btn-check-updates"
-          className="btn"
+          className="btn btn-ghost topbar-action-ghost"
           disabled={isCheckingUpdates}
           onClick={onCheckAllUpdates}
+          title={t('topbar.checkUpdates')}
         >
           <RefreshCw size={14} className={isCheckingUpdates ? 'spin' : ''} />
           <span>{isCheckingUpdates ? t('topbar.checking') : t('topbar.checkUpdates')}</span>
@@ -189,10 +184,10 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
         <button
           type="button"
           id="btn-add-novel"
-          className="btn btn-primary"
+          className="btn btn-primary btn-pill"
           onClick={onOpenAddModal}
         >
-          <Plus size={15} />
+          <Plus size={14} />
           <span>{t('topbar.addNovel')}</span>
         </button>
       </div>
