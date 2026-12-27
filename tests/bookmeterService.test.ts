@@ -477,5 +477,36 @@ describe('BookmeterService', () => {
     const result = await service.syncShelves('888');
     expect(result.counts.read).toBe(totalPages * perPage);
   });
+
+  it('supports deferLoad async startup and returns cached sorted books and counts', async () => {
+    const writer = new BookmeterService(store, { pageDelayMs: 0 });
+    writer.importBooks([
+      {
+        bookId: '1001',
+        title: '古い本',
+        author: '著者A',
+        url: 'https://bookmeter.com/books/1001',
+        shelf: 'read',
+        readDate: '2025-01-10',
+        syncedAt: '2025-01-10T00:00:00.000Z',
+      },
+      {
+        bookId: '1002',
+        title: '新しい本',
+        author: '著者B',
+        url: 'https://bookmeter.com/books/1002',
+        shelf: 'reading',
+        readDate: '2026-06-15',
+        syncedAt: '2026-06-15T00:00:00.000Z',
+      },
+    ]);
+
+    const deferred = new BookmeterService(store, { deferLoad: true, pageDelayMs: 0 });
+    await deferred.ready();
+
+    const books = deferred.listBooks();
+    expect(books.map((b) => b.bookId)).toEqual(['1002', '1001']);
+    expect(deferred.getCounts()).toEqual({ read: 1, reading: 1, stacked: 0, wish: 0 });
+  });
 });
 

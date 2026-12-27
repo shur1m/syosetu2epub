@@ -11,6 +11,7 @@ import {
 import {
   AppPaths,
   ensureAppDirs,
+  ensureAppDirsAsync,
   getDefaultLibraryDir,
   getNovelCacheDir,
   migrateLegacyChapterCache,
@@ -19,6 +20,14 @@ import {
 } from './paths';
 
 const PALETTES: CoverPalette[] = ['indigo', 'vermilion', 'matcha', 'sumi', 'plum', 'ochre'];
+
+function compareIsoDesc(a?: string, b?: string): number {
+  const sa = a || '';
+  const sb = b || '';
+  if (sb > sa) return 1;
+  if (sb < sa) return -1;
+  return 0;
+}
 
 export function pickDeterministicPalette(seed: string): CoverPalette {
   let hash = 0;
@@ -65,16 +74,46 @@ interface LibraryFileSchema {
   novels: Record<string, NovelRecord>;
 }
 
+interface LibraryIndexFileSchema {
+  version: number;
+  libraryMtimeMs: number;
+  librarySize: number;
+  novels: Record<string, NovelRecord>;
+}
+
+export interface LibraryStoreOptions {
+  /**
+   * When true, skips synchronous directory creation, legacy cache migration, and
+   * library.json parsing in the constructor so the Electron BrowserWindow can open
+   * immediately while disk I/O runs asynchronously via initSummariesAsync() / ensureFullLoadedAsync().
+   */
+  deferLoad?: boolean;
+}
+
 export class LibraryStore {
   private configPaths: AppPaths;
   private settings: AppSettings;
   private novels: Map<string, NovelRecord> = new Map();
+  private summaryNovels: Map<string, NovelRecord> | null = null;
+  private summariesLoaded = false;
+  private fullLoaded = false;
+  private summariesLoadPromise: Promise<void> | null = null;
+  private fullLoadPromise: Promise<void> | null = null;
+  private loadGeneration = 0;
+  private cachedSortedSummaries: NovelRecord[] | null = null;
+  private persistDirty = false;
+  private persistQueue: Promise<void> = Promise.resolve();
   private cachedDirState: Map<string, { mtimeMs: number | null; cachedIndices: Set<number> }> =
     new Map();
   private ensuredDirs: Set<string> = new Set();
 
-  constructor(configBaseDir?: string) {
+  constructor(configBaseDir?: string, options?: LibraryStoreOptions) {
     this.configPaths = resolveAppPaths(configBaseDir);
+    if (options?.deferLoad) {
+      this.settings = this.loadSettingsFromDisk({ deferCreate: true });
+      return;
+    }
+
     this.ensureDirsCached(this.configPaths);
     this.settings = this.loadSettingsFromDisk();
     const libPaths = this.getLibraryPaths();
@@ -86,6 +125,12 @@ export class LibraryStore {
   private ensureDirsCached(paths: AppPaths): void {
     if (this.ensuredDirs.has(paths.dataDir)) return;
     ensureAppDirs(paths);
+    this.ensuredDirs.add(paths.dataDir);
+  }
+
+  private async ensureDirsCachedAsync(paths: AppPaths): Promise<void> {
+    if (this.ensuredDirs.has(paths.dataDir)) return;
+    await ensureAppDirsAsync(paths);
     this.ensuredDirs.add(paths.dataDir);
   }
 
@@ -111,6 +156,13 @@ export class LibraryStore {
     const libPaths = this.getLibraryPaths();
     this.ensureDirsCached(libPaths);
     if (patch.libraryDir && patch.libraryDir !== prevDir) {
+      this.loadGeneration += 1;
+      this.summariesLoadPromise = null;
+      this.fullLoadPromise = null;
+      this.summaryNovels = null;
+      this.summariesLoaded = false;
+      this.fullLoaded = false;
+      this.cachedSortedSummaries = null;
       migrateLegacyChapterCache(libPaths);
       this.cachedDirState.clear();
       this.loadLibraryFromDisk();
@@ -118,17 +170,16 @@ export class LibraryStore {
     return this.getSettings();
   }
 
-  private loadSettingsFromDisk(): AppSettings {
+  private loadSettingsFromDisk(opts?: { deferCreate?: boolean }): AppSettings {
     const defaults = createDefaultSettings(this.configPaths.dataDir);
-    if (!fs.existsSync(this.configPaths.settingsPath)) {
-      this.writeJsonAtomic(this.configPaths.settingsPath, defaults, true);
-      return defaults;
-    }
     try {
       const raw = fs.readFileSync(this.configPaths.settingsPath, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<AppSettings>;
       return { ...defaults, ...parsed };
-    } catch {
+    } catch (err: any) {
+      if (err?.code === 'ENOENT' && !opts?.deferCreate) {
+        this.writeJsonAtomic(this.configPaths.settingsPath, defaults, true);
+      }
       return defaults;
     }
   }
@@ -166,11 +217,204 @@ export class LibraryStore {
     };
   }
 
+  private toSummaryRecord(novel: NovelRecord): NovelRecord {
+    const chapters = Array.isArray(novel.chapters) ? novel.chapters : [];
+    const chapterCount =
+      typeof novel.chapterCount === 'number' && novel.chapterCount >= chapters.length
+        ? novel.chapterCount
+        : chapters.length;
+    let highestCachedChapter =
+      typeof novel.highestCachedChapter === 'number' ? novel.highestCachedChapter : 0;
+    if (highestCachedChapter === 0 && chapters.length > 0) {
+      for (let i = 0; i < chapters.length; i++) {
+        const ch = chapters[i];
+        if (ch.cached && ch.index > highestCachedChapter) {
+          highestCachedChapter = ch.index;
+        }
+      }
+    }
+    if (highestCachedChapter === 0 && novel.cachedChapters > 0) {
+      highestCachedChapter = novel.cachedChapters;
+    }
+
+    return {
+      ...novel,
+      chapters: [],
+      chapterCount,
+      highestCachedChapter,
+      buildOptions: {
+        ...createDefaultBuildOptions(this.settings),
+        ...(novel.buildOptions || {}),
+      },
+      coverPalette: novel.coverPalette || pickDeterministicPalette(novel.seriesCode),
+      tags: Array.isArray(novel.tags) ? novel.tags : [],
+      shelves: Array.isArray(novel.shelves) ? novel.shelves : [],
+      notes: typeof novel.notes === 'string' ? novel.notes : '',
+    };
+  }
+
+  private ensureFullLoadedSync(): void {
+    if (this.fullLoaded) return;
+    this.loadLibraryFromDisk();
+  }
+
+  /**
+   * Loads lightweight novel summaries asynchronously for fast initial UI render.
+   * Uses `library-index.json` when fresh against `library.json` to avoid parsing
+   * multi-megabyte chapter arrays at startup.
+   */
+  public async initSummariesAsync(): Promise<void> {
+    if (this.fullLoaded || this.summariesLoaded) return;
+    if (this.summariesLoadPromise) return this.summariesLoadPromise;
+
+    const gen = this.loadGeneration;
+    const run = (async () => {
+      const paths = this.getLibraryPaths();
+      await Promise.all([
+        this.ensureDirsCachedAsync(this.configPaths),
+        this.ensureDirsCachedAsync(paths),
+      ]);
+
+      let dbStat: fs.Stats | null = null;
+      try {
+        dbStat = await fs.promises.stat(paths.libraryDbPath);
+      } catch {
+        dbStat = null;
+      }
+
+      if (gen !== this.loadGeneration || this.fullLoaded) return;
+
+      if (!dbStat) {
+        this.novels.clear();
+        this.summaryNovels = null;
+        this.fullLoaded = true;
+        this.summariesLoaded = true;
+        this.cachedSortedSummaries = null;
+        return;
+      }
+
+      try {
+        const rawIndex = await fs.promises.readFile(paths.libraryIndexPath, 'utf-8');
+        if (gen !== this.loadGeneration || this.fullLoaded) return;
+        const parsed = JSON.parse(rawIndex) as LibraryIndexFileSchema;
+        if (
+          parsed &&
+          parsed.version === 1 &&
+          parsed.novels &&
+          typeof parsed.novels === 'object' &&
+          parsed.librarySize === dbStat.size &&
+          Math.abs(parsed.libraryMtimeMs - dbStat.mtimeMs) <= 2
+        ) {
+          const map = new Map<string, NovelRecord>();
+          for (const [code, rec] of Object.entries(parsed.novels)) {
+            map.set(code, this.toSummaryRecord(rec));
+          }
+          this.summaryNovels = map;
+          this.summariesLoaded = true;
+          this.cachedSortedSummaries = null;
+          return;
+        }
+      } catch {
+        // Index missing or corrupt; fall through to full async load
+      }
+
+      await this.ensureFullLoadedAsync();
+    })().finally(() => {
+      if (this.summariesLoadPromise === run) {
+        this.summariesLoadPromise = null;
+      }
+    });
+
+    this.summariesLoadPromise = run;
+    return run;
+  }
+
+  /**
+   * Loads the full `library.json` asynchronously (including `chapters[]`) without
+   * blocking the main process during disk reads, and refreshes `library-index.json`
+   * so future startups take the fast index path.
+   */
+  public async ensureFullLoadedAsync(): Promise<void> {
+    if (this.fullLoaded) return;
+    if (this.fullLoadPromise) return this.fullLoadPromise;
+
+    const gen = this.loadGeneration;
+    const run = (async () => {
+      const paths = this.getLibraryPaths();
+      await Promise.all([
+        this.ensureDirsCachedAsync(this.configPaths),
+        this.ensureDirsCachedAsync(paths),
+      ]);
+
+      let dbStat: fs.Stats | null = null;
+      let raw: string | null = null;
+      try {
+        [dbStat, raw] = await Promise.all([
+          fs.promises.stat(paths.libraryDbPath),
+          fs.promises.readFile(paths.libraryDbPath, 'utf-8'),
+        ]);
+      } catch {
+        dbStat = null;
+        raw = null;
+      }
+
+      if (gen !== this.loadGeneration || this.fullLoaded) return;
+
+      const loaded = new Map<string, NovelRecord>();
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as LibraryFileSchema;
+          if (parsed && parsed.novels && typeof parsed.novels === 'object') {
+            const entries = Object.entries(parsed.novels);
+            for (let i = 0; i < entries.length; i++) {
+              const [code, rec] = entries[i];
+              loaded.set(code, this.normalizeNovelRecord(rec));
+              if (i > 0 && i % 40 === 0) {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+                if (gen !== this.loadGeneration || this.fullLoaded) return;
+              }
+            }
+          }
+        } catch {
+          // Leave empty if corrupt; backup could be inspected manually
+        }
+      }
+
+      if (gen !== this.loadGeneration || this.fullLoaded) return;
+
+      this.novels = loaded;
+      this.summaryNovels = null;
+      this.cachedDirState.clear();
+      this.fullLoaded = true;
+      this.summariesLoaded = true;
+      this.cachedSortedSummaries = null;
+
+      if (dbStat) {
+        void this.writeLibraryIndexAsync(paths, dbStat.mtimeMs, dbStat.size).catch(() => {});
+      }
+    })().finally(() => {
+      if (this.fullLoadPromise === run) {
+        this.fullLoadPromise = null;
+      }
+    });
+
+    this.fullLoadPromise = run;
+    return run;
+  }
+
+  public isFullLoaded(): boolean {
+    return this.fullLoaded;
+  }
+
   private loadLibraryFromDisk(): void {
     this.novels.clear();
+    this.summaryNovels = null;
     this.cachedDirState.clear();
+    this.cachedSortedSummaries = null;
     const paths = this.getLibraryPaths();
     if (!fs.existsSync(paths.libraryDbPath)) {
+      this.fullLoaded = true;
+      this.summariesLoaded = true;
       return;
     }
     try {
@@ -186,9 +430,48 @@ export class LibraryStore {
     } catch {
       // Leave empty if corrupt; backup could be inspected manually
     }
+    this.fullLoaded = true;
+    this.summariesLoaded = true;
+  }
+
+  private buildIndexPayload(libraryMtimeMs: number, librarySize: number): LibraryIndexFileSchema {
+    const novelsObj: Record<string, NovelRecord> = {};
+    for (const [code, rec] of this.novels.entries()) {
+      novelsObj[code] = this.toSummaryRecord(rec);
+    }
+    return {
+      version: 1,
+      libraryMtimeMs,
+      librarySize,
+      novels: novelsObj,
+    };
+  }
+
+  private writeLibraryIndexSync(paths: AppPaths, libraryMtimeMs: number, librarySize: number): void {
+    try {
+      const indexPayload = this.buildIndexPayload(libraryMtimeMs, librarySize);
+      this.writeJsonAtomic(paths.libraryIndexPath, indexPayload, false);
+    } catch {
+      // Index is an optional speed optimization; ignore write errors
+    }
+  }
+
+  private async writeLibraryIndexAsync(
+    paths: AppPaths,
+    libraryMtimeMs: number,
+    librarySize: number
+  ): Promise<void> {
+    try {
+      const indexPayload = this.buildIndexPayload(libraryMtimeMs, librarySize);
+      await this.writeJsonAtomicAsync(paths.libraryIndexPath, indexPayload, false);
+    } catch {
+      // Index is an optional speed optimization; ignore write errors
+    }
   }
 
   private persistLibrary(): void {
+    this.persistDirty = false;
+    this.cachedSortedSummaries = null;
     const paths = this.getLibraryPaths();
     this.ensureDirsCached(paths);
     const payload: LibraryFileSchema = {
@@ -196,6 +479,56 @@ export class LibraryStore {
       novels: Object.fromEntries(this.novels.entries()),
     };
     this.writeJsonAtomic(paths.libraryDbPath, payload, false);
+    try {
+      const st = fs.statSync(paths.libraryDbPath);
+      this.writeLibraryIndexSync(paths, st.mtimeMs, st.size);
+    } catch {
+      // ignore index refresh errors
+    }
+  }
+
+  public async persistLibraryAsync(): Promise<void> {
+    this.persistDirty = false;
+    this.cachedSortedSummaries = null;
+    const paths = this.getLibraryPaths();
+    await this.ensureDirsCachedAsync(paths);
+    const payload: LibraryFileSchema = {
+      version: 2,
+      novels: Object.fromEntries(this.novels.entries()),
+    };
+    const serialized = JSON.stringify(payload);
+    const indexNovels: Record<string, NovelRecord> = {};
+    for (const [code, rec] of this.novels.entries()) {
+      indexNovels[code] = this.toSummaryRecord(rec);
+    }
+
+    const writeTask = this.persistQueue.then(async () => {
+      await this.writeRawAtomicAsync(paths.libraryDbPath, serialized);
+      try {
+        const st = await fs.promises.stat(paths.libraryDbPath);
+        const indexPayload: LibraryIndexFileSchema = {
+          version: 1,
+          libraryMtimeMs: st.mtimeMs,
+          librarySize: st.size,
+          novels: indexNovels,
+        };
+        await this.writeJsonAtomicAsync(paths.libraryIndexPath, indexPayload, false);
+      } catch {
+        // ignore index refresh errors
+      }
+    });
+    this.persistQueue = writeTask.catch(() => {});
+    return writeTask;
+  }
+
+  public flushPersist(): void {
+    if (!this.persistDirty) return;
+    this.persistLibrary();
+  }
+
+  public async flushPersistAsync(): Promise<void> {
+    if (!this.persistDirty) return;
+    await this.persistLibraryAsync();
   }
 
   private writeJsonAtomic(filePath: string, data: unknown, pretty = false): void {
@@ -203,9 +536,26 @@ export class LibraryStore {
     if (!this.ensuredDirs.has(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
     fs.writeFileSync(tmpPath, pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data), 'utf-8');
     fs.renameSync(tmpPath, filePath);
+  }
+
+  private async writeRawAtomicAsync(filePath: string, content: string): Promise<void> {
+    const dir = path.dirname(filePath);
+    if (!this.ensuredDirs.has(dir)) {
+      await fs.promises.mkdir(dir, { recursive: true });
+    }
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+    await fs.promises.writeFile(tmpPath, content, 'utf-8');
+    await fs.promises.rename(tmpPath, filePath);
+  }
+
+  private async writeJsonAtomicAsync(filePath: string, data: unknown, pretty = false): Promise<void> {
+    await this.writeRawAtomicAsync(
+      filePath,
+      pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data)
+    );
   }
 
   private readCachedIndicesForNovel(seriesCode: string, force = false): Set<number> {
@@ -286,10 +636,12 @@ export class LibraryStore {
   }
 
   /**
-   * Reconciles cached chapter counts across all novels asynchronously without blocking the event loop.
+   * Reconciles cached chapter counts across all novels asynchronously without blocking the event loop
+   * or saturating the libuv I/O threadpool needed by UI cover loading.
    * Returns true if any novel's cached state changed on disk.
    */
   public async reconcileAllCachedCountsAsync(): Promise<boolean> {
+    await this.ensureFullLoadedAsync();
     const paths = this.getLibraryPaths();
     const seriesCodes = Array.from(this.novels.keys());
     let anyChanged = false;
@@ -311,17 +663,24 @@ export class LibraryStore {
       if (dirMtimeMs !== null) {
         try {
           const files = await fs.promises.readdir(cacheDir);
-          const BATCH = 32;
-          for (let i = 0; i < files.length; i += BATCH) {
-            const slice = files.slice(i, i + BATCH);
+          const htmlEntries: Array<{ file: string; index: number }> = [];
+          for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            const match = /^(\d+)\.html$/.exec(file);
+            if (match) {
+              htmlEntries.push({ file, index: Number(match[1]) });
+            }
+          }
+
+          const BATCH = 8;
+          for (let i = 0; i < htmlEntries.length; i += BATCH) {
+            const slice = htmlEntries.slice(i, i + BATCH);
             await Promise.all(
-              slice.map(async (file) => {
-                const match = /^(\d+)\.html$/.exec(file);
-                if (!match) return;
+              slice.map(async ({ file, index }) => {
                 try {
                   const st = await fs.promises.stat(path.join(cacheDir, file));
                   if (st.size > 0) {
-                    cachedIndices.add(Number(match[1]));
+                    cachedIndices.add(index);
                   }
                 } catch {
                   // ignore
@@ -352,21 +711,23 @@ export class LibraryStore {
 
       if (changed) {
         this.novels.set(code, this.applyCachedIndices(latest, cachedIndices));
+        this.cachedSortedSummaries = null;
         anyChanged = true;
       }
 
-      // Yield between novels so IPC & UI stay responsive
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      // Gently yield between novels so IPC & cover I/O stay responsive
+      await new Promise<void>((resolve) => setTimeout(resolve, 4));
     }
 
     if (anyChanged) {
-      this.persistLibrary();
+      await this.persistLibraryAsync();
     }
     return anyChanged;
   }
 
   public listNovels(): NovelRecord[] {
-    return Array.from(this.novels.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    this.ensureFullLoadedSync();
+    return Array.from(this.novels.values()).sort((a, b) => compareIsoDesc(a.updatedAt, b.updatedAt));
   }
 
   /**
@@ -376,21 +737,42 @@ export class LibraryStore {
   public listNovelSummaries(
     getCoverUrl?: (novel: NovelRecord) => string | undefined
   ): NovelRecord[] {
-    const list = this.listNovels();
-    return list.map((novel) => ({
-      ...novel,
-      chapters: [],
-      chapterCount: novel.chapterCount ?? novel.chapters.length,
-      highestCachedChapter: novel.highestCachedChapter ?? novel.cachedChapters,
-      ...(getCoverUrl ? { coverUrl: getCoverUrl(novel) } : {}),
-    }));
+    if (!this.fullLoaded && !this.summariesLoaded) {
+      this.ensureFullLoadedSync();
+    }
+
+    if (!this.cachedSortedSummaries) {
+      const sourceMap = this.fullLoaded ? this.novels : this.summaryNovels || this.novels;
+      const baseList = Array.from(sourceMap.values()).sort((a, b) =>
+        compareIsoDesc(a.updatedAt, b.updatedAt)
+      );
+      this.cachedSortedSummaries = baseList.map((novel) =>
+        novel.chapters.length === 0 &&
+        novel.chapterCount !== undefined &&
+        novel.highestCachedChapter !== undefined
+          ? novel
+          : this.toSummaryRecord(novel)
+      );
+    }
+
+    if (!getCoverUrl) {
+      return this.cachedSortedSummaries.slice();
+    }
+
+    return this.cachedSortedSummaries.map((novel) => {
+      const coverUrl = getCoverUrl(novel);
+      if (novel.coverUrl === coverUrl) return novel;
+      return { ...novel, coverUrl };
+    });
   }
 
   public getNovel(seriesCode: string): NovelRecord | null {
+    this.ensureFullLoadedSync();
     return this.novels.get(seriesCode) || null;
   }
 
   public upsertNovel(novel: NovelRecord): NovelRecord {
+    this.ensureFullLoadedSync();
     const now = new Date().toISOString();
     const record: NovelRecord = {
       ...novel,
@@ -398,11 +780,17 @@ export class LibraryStore {
     };
     const reconciled = this.reconcileCachedCounts(record, { force: true });
     this.novels.set(reconciled.seriesCode, reconciled);
+    this.cachedSortedSummaries = null;
     this.persistLibrary();
     return reconciled;
   }
 
-  public patchNovel(seriesCode: string, patch: Partial<NovelRecord>): NovelRecord {
+  public patchNovel(
+    seriesCode: string,
+    patch: Partial<NovelRecord>,
+    options?: { deferPersist?: boolean }
+  ): NovelRecord {
+    this.ensureFullLoadedSync();
     const existing = this.novels.get(seriesCode);
     if (!existing) {
       throw new Error(`Novel "${seriesCode}" not found in library.`);
@@ -478,7 +866,12 @@ export class LibraryStore {
     }
 
     this.novels.set(seriesCode, baseRecord);
-    this.persistLibrary();
+    this.cachedSortedSummaries = null;
+    if (options?.deferPersist) {
+      this.persistDirty = true;
+    } else {
+      this.persistLibrary();
+    }
     return baseRecord;
   }
 
@@ -563,6 +956,7 @@ export class LibraryStore {
   }
 
   public clearNovelCache(seriesCode: string): NovelRecord {
+    this.ensureFullLoadedSync();
     const existing = this.novels.get(seriesCode);
     if (!existing) {
       throw new Error(`Novel "${seriesCode}" not found in library.`);
@@ -584,16 +978,19 @@ export class LibraryStore {
     this.cachedDirState.delete(seriesCode);
     const reconciled = this.reconcileCachedCounts(updated, { force: true });
     this.novels.set(seriesCode, reconciled);
+    this.cachedSortedSummaries = null;
     this.persistLibrary();
     return reconciled;
   }
 
   public deleteNovel(seriesCode: string, deleteFiles: boolean): void {
+    this.ensureFullLoadedSync();
     const existing = this.novels.get(seriesCode);
     if (!existing) return;
 
     this.novels.delete(seriesCode);
     this.cachedDirState.delete(seriesCode);
+    this.cachedSortedSummaries = null;
     this.persistLibrary();
 
     if (deleteFiles) {
@@ -605,6 +1002,7 @@ export class LibraryStore {
    * Imports novels from the legacy Python CLI (novels.json + books/cache/<code>/*.html + books/*.epub).
    */
   public importLegacyCliLibrary(legacyDir: string): CliImportResult {
+    this.ensureFullLoadedSync();
     const registryPath = path.join(legacyDir, 'novels.json');
     if (!fs.existsSync(registryPath)) {
       throw new Error(`No novels.json found in ${legacyDir}`);
@@ -737,6 +1135,7 @@ export class LibraryStore {
     updatedNovels: number;
     bookmeterBooks: BookmeterBook[];
   } {
+    this.ensureFullLoadedSync();
     if (!fs.existsSync(inputPath)) {
       throw new Error(`Backup file not found: ${inputPath}`);
     }

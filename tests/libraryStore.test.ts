@@ -415,5 +415,119 @@ describe('LibraryStore', () => {
     const changedAgain = await store.reconcileAllCachedCountsAsync();
     expect(changedAgain).toBe(false);
   });
+
+  it('boots via library-index.json fast path in deferLoad mode and falls back if library.json changes externally', async () => {
+    const appDir = makeTempDir();
+    const writer = new LibraryStore(appDir);
+    const paths = writer.getLibraryPaths();
+    const now = new Date().toISOString();
+
+    writer.upsertNovel({
+      seriesCode: 'n9000aa',
+      sourceSite: 'ncode',
+      url: 'https://ncode.syosetu.com/n9000aa/',
+      title: '高速起動テスト',
+      author: '作者D',
+      synopsis: '',
+      tags: ['テスト'],
+      shelves: ['お気に入り'],
+      publicationStatus: 'ongoing',
+      isShortStory: false,
+      totalRemoteChapters: 120,
+      cachedChapters: 0,
+      builtChapters: 0,
+      chapters: Array.from({ length: 120 }, (_, i) => ({
+        index: i + 1,
+        title: `第${i + 1}話`,
+        cached: false,
+      })),
+      readingStatus: 'reading',
+      currentChapter: 12,
+      readingPercent: 10,
+      notes: '',
+      coverPath: path.join(paths.coversDir, 'n9000aa.jpg'),
+      coverUpdatedAt: 1700000000000,
+      coverPalette: 'indigo',
+      buildOptions: createDefaultBuildOptions(writer.getSettings()),
+      addedAt: now,
+      updatedAt: now,
+    });
+
+    // Persisting should have written library-index.json alongside library.json
+    expect(fs.existsSync(paths.libraryIndexPath)).toBe(true);
+
+    // Boot a deferred store and load summaries via fast index without parsing full library.json
+    const fastStore = new LibraryStore(appDir, { deferLoad: true });
+    expect(fastStore.isFullLoaded()).toBe(false);
+    await fastStore.initSummariesAsync();
+    expect(fastStore.isFullLoaded()).toBe(false);
+
+    const summaries = fastStore.listNovelSummaries();
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].seriesCode).toBe('n9000aa');
+    expect(summaries[0].chapters).toEqual([]);
+    expect(summaries[0].chapterCount).toBe(120);
+    expect(summaries[0].coverUpdatedAt).toBe(1700000000000);
+
+    // On-demand full load populates chapters[]
+    await fastStore.ensureFullLoadedAsync();
+    expect(fastStore.isFullLoaded()).toBe(true);
+    expect(fastStore.getNovel('n9000aa')?.chapters).toHaveLength(120);
+
+    // Simulate external modification to library.json (index becomes stale)
+    const rawDb = JSON.parse(fs.readFileSync(paths.libraryDbPath, 'utf-8'));
+    rawDb.novels.n9000aa.title = '外部編集タイトル';
+    fs.writeFileSync(paths.libraryDbPath, JSON.stringify(rawDb), 'utf-8');
+
+    const staleStore = new LibraryStore(appDir, { deferLoad: true });
+    await staleStore.initSummariesAsync();
+    expect(staleStore.isFullLoaded()).toBe(true);
+    expect(staleStore.listNovelSummaries()[0].title).toBe('外部編集タイトル');
+  });
+
+  it('batches deferred patchNovel calls and flushes asynchronously', async () => {
+    const appDir = makeTempDir();
+    const store = new LibraryStore(appDir);
+    const now = new Date().toISOString();
+
+    for (const code of ['n1000aa', 'n2000bb']) {
+      store.upsertNovel({
+        seriesCode: code,
+        sourceSite: 'ncode',
+        url: `https://ncode.syosetu.com/${code}/`,
+        title: `作品 ${code}`,
+        author: '作者',
+        synopsis: '',
+        tags: [],
+        shelves: [],
+        publicationStatus: 'ongoing',
+        isShortStory: false,
+        totalRemoteChapters: 20,
+        cachedChapters: 20,
+        builtChapters: 20,
+        chapters: Array.from({ length: 20 }, (_, i) => ({
+          index: i + 1,
+          title: `第${i + 1}話`,
+          cached: true,
+        })),
+        readingStatus: 'stacked',
+        currentChapter: 0,
+        readingPercent: 0,
+        notes: '',
+        coverPalette: 'matcha',
+        buildOptions: createDefaultBuildOptions(store.getSettings()),
+        addedAt: now,
+        updatedAt: now,
+      });
+    }
+
+    store.patchNovel('n1000aa', { currentChapter: 8 }, { deferPersist: true });
+    store.patchNovel('n2000bb', { currentChapter: 15 }, { deferPersist: true });
+    await store.flushPersistAsync();
+
+    const reloaded = new LibraryStore(appDir);
+    expect(reloaded.getNovel('n1000aa')?.currentChapter).toBe(8);
+    expect(reloaded.getNovel('n2000bb')?.currentChapter).toBe(15);
+  });
 });
 
