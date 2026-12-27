@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ChapterMeta,
   CoverPalette,
   ExportFormat,
   KoboDevice,
@@ -68,7 +69,159 @@ interface BookDetailDrawerProps {
 
 type DetailTab = 'chapters' | 'format' | 'details';
 
-export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
+const CHAPTER_ROW_HEIGHT = 34;
+const ARC_HEADER_HEIGHT = 28;
+const CHAPTER_LIST_VIEWPORT_HEIGHT = 340;
+const CHAPTER_LIST_OVERSCAN_PX = 200;
+
+type FlatChapterItem =
+  | { type: 'arc'; key: string; arc: string; height: number }
+  | { type: 'chapter'; key: string; ch: ChapterMeta; height: number };
+
+function findOffsetIndex(offsets: number[], target: number): number {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid + 1] <= target) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+const VirtualizedChapterList: React.FC<{
+  seriesCode: string;
+  chapters: ChapterMeta[];
+  currentChapter: number;
+  emptyLabel: string;
+  onOpenReader: (seriesCode: string, chapterIndex: number) => void;
+  onMarkChapter: (seriesCode: string, chapterIndex: number) => void;
+}> = React.memo(function VirtualizedChapterList({
+  seriesCode,
+  chapters,
+  currentChapter,
+  emptyLabel,
+  onOpenReader,
+  onMarkChapter,
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+
+  useEffect(() => {
+    setScrollTop(0);
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [seriesCode]);
+
+  const { items, offsets, totalHeight } = useMemo(() => {
+    const flat: FlatChapterItem[] = [];
+    const pos: number[] = [0];
+    let acc = 0;
+    let prevArc: string | undefined;
+
+    for (let i = 0; i < chapters.length; i++) {
+      const ch = chapters[i];
+      if (ch.arc && ch.arc !== prevArc) {
+        flat.push({
+          type: 'arc',
+          key: `arc-${i}-${ch.arc}`,
+          arc: ch.arc,
+          height: ARC_HEADER_HEIGHT,
+        });
+        acc += ARC_HEADER_HEIGHT;
+        pos.push(acc);
+      }
+      prevArc = ch.arc;
+      flat.push({
+        type: 'chapter',
+        key: `ch-${ch.index}`,
+        ch,
+        height: CHAPTER_ROW_HEIGHT,
+      });
+      acc += CHAPTER_ROW_HEIGHT;
+      pos.push(acc);
+    }
+
+    return { items: flat, offsets: pos, totalHeight: acc };
+  }, [chapters]);
+
+  if (chapters.length === 0) {
+    return (
+      <div className="chapter-list">
+        <div className="muted" style={{ padding: 12 }}>
+          {emptyLabel}
+        </div>
+      </div>
+    );
+  }
+
+  const startPx = Math.max(0, scrollTop - CHAPTER_LIST_OVERSCAN_PX);
+  const endPx = scrollTop + CHAPTER_LIST_VIEWPORT_HEIGHT + CHAPTER_LIST_OVERSCAN_PX;
+  const startIdx = findOffsetIndex(offsets, startPx);
+  let endIdx = findOffsetIndex(offsets, endPx);
+  if (endIdx < items.length) endIdx = Math.min(items.length, endIdx + 1);
+
+  const topSpacerHeight = offsets[startIdx] || 0;
+  const bottomSpacerHeight = Math.max(0, totalHeight - (offsets[endIdx] ?? totalHeight));
+  const visibleItems = items.slice(startIdx, endIdx);
+
+  return (
+    <div
+      ref={containerRef}
+      className="chapter-list"
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+    >
+      {topSpacerHeight > 0 && <div style={{ height: topSpacerHeight, flexShrink: 0 }} aria-hidden="true" />}
+      {visibleItems.map((item) => {
+        if (item.type === 'arc') {
+          return (
+            <div key={item.key} className="chapter-arc-header">
+              {item.arc}
+            </div>
+          );
+        }
+        const { ch } = item;
+        const isRead = ch.index <= currentChapter;
+        return (
+          <div key={item.key} className={`chapter-row ${isRead ? 'read' : ''}`}>
+            <span className="chapter-num">#{ch.index}</span>
+            <span className="chapter-title-text" title={ch.title}>
+              {ch.title}
+            </span>
+            {ch.cached && (
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => onOpenReader(seriesCode, ch.index)}
+              >
+                <BookOpen size={12} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              onClick={() => onMarkChapter(seriesCode, ch.index)}
+            >
+              <CheckCircle2
+                size={13}
+                color={isRead ? 'var(--accent-matcha)' : 'var(--ink-muted)'}
+              />
+            </button>
+          </div>
+        );
+      })}
+      {bottomSpacerHeight > 0 && (
+        <div style={{ height: bottomSpacerHeight, flexShrink: 0 }} aria-hidden="true" />
+      )}
+    </div>
+  );
+});
+
+export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = React.memo(function BookDetailDrawer({
   novel,
   coverUrl,
   koboDevices,
@@ -90,7 +243,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   onOpenReader,
   onClearCache,
   onDelete,
-}) => {
+}) {
   const { t } = useI18n();
   const [tab, setTab] = useState<DetailTab>('chapters');
   const [moreCount, setMoreCount] = useState<number>(10);
@@ -106,11 +259,11 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
   const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setChapterDraft(String(novel.currentChapter));
   }, [novel.seriesCode, novel.currentChapter]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setCustomTitleDraft(novel.customTitle || '');
     setNotesDraft(novel.notes || '');
     setRangeMax(String(Math.max(1, novel.cachedChapters || novel.totalRemoteChapters)));
@@ -120,10 +273,18 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
 
   const displayTitle = novel.customTitle || novel.title;
   const theme = getCoverTheme(novel.coverPalette);
-  const highestCachedIndex =
-    novel.chapters.length > 0
-      ? novel.chapters.reduce((max, ch) => (ch.cached && ch.index > max ? ch.index : max), 0)
-      : novel.cachedChapters;
+  const highestCachedIndex = useMemo(() => {
+    if (novel.chapters.length > 0) {
+      let max = 0;
+      for (let i = 0; i < novel.chapters.length; i++) {
+        const ch = novel.chapters[i];
+        if (ch.cached && ch.index > max) max = ch.index;
+      }
+      return max;
+    }
+    return novel.highestCachedChapter ?? novel.cachedChapters;
+  }, [novel.chapters, novel.highestCachedChapter, novel.cachedChapters]);
+  const chapterTotalCount = novel.chapters.length > 0 ? novel.chapters.length : novel.chapterCount ?? novel.totalRemoteChapters;
   const newChapters = Math.max(0, novel.totalRemoteChapters - highestCachedIndex);
   const totalDenom = Math.max(novel.cachedChapters, novel.totalRemoteChapters, 1);
   const primaryKobo = koboDevices[0];
@@ -684,7 +845,7 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
             className={`tab-btn ${tab === 'chapters' ? 'active' : ''}`}
             onClick={() => setTab('chapters')}
           >
-            {t('drawer.tab.chapters', { count: novel.chapters.length })}
+            {t('drawer.tab.chapters', { count: chapterTotalCount })}
           </button>
           <button
             type="button"
@@ -705,50 +866,14 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
         </div>
 
         {tab === 'chapters' && (
-          <div className="chapter-list">
-            {novel.chapters.length === 0 ? (
-              <div className="muted" style={{ padding: 12 }}>
-                {t('drawer.noChapters')}
-              </div>
-            ) : (
-              novel.chapters.map((ch, idx) => {
-                const prevArc = idx > 0 ? novel.chapters[idx - 1].arc : undefined;
-                const showArc = ch.arc && ch.arc !== prevArc;
-                const isRead = ch.index <= novel.currentChapter;
-
-                return (
-                  <React.Fragment key={ch.index}>
-                    {showArc && <div className="chapter-arc-header">{ch.arc}</div>}
-                    <div className={`chapter-row ${isRead ? 'read' : ''}`}>
-                      <span className="chapter-num">#{ch.index}</span>
-                      <span className="chapter-title-text" title={ch.title}>
-                        {ch.title}
-                      </span>
-                      {ch.cached && (
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-ghost"
-                          onClick={() => onOpenReader(novel.seriesCode, ch.index)}
-                        >
-                          <BookOpen size={12} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-xs btn-ghost"
-                        onClick={() => onUpdateMeta(novel.seriesCode, { currentChapter: ch.index })}
-                      >
-                        <CheckCircle2
-                          size={13}
-                          color={isRead ? 'var(--accent-matcha)' : 'var(--ink-muted)'}
-                        />
-                      </button>
-                    </div>
-                  </React.Fragment>
-                );
-              })
-            )}
-          </div>
+          <VirtualizedChapterList
+            seriesCode={novel.seriesCode}
+            chapters={novel.chapters}
+            currentChapter={novel.currentChapter}
+            emptyLabel={t('drawer.noChapters')}
+            onOpenReader={onOpenReader}
+            onMarkChapter={(code, idx) => onUpdateMeta(code, { currentChapter: idx })}
+          />
         )}
 
         {tab === 'format' && (
@@ -1017,4 +1142,4 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
       </div>
     </aside>
   );
-};
+});

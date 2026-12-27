@@ -284,6 +284,8 @@ export interface NovelRecord {
   cachedChapters: number;
   builtChapters: number;
   chapters: ChapterMeta[];
+  chapterCount?: number;
+  highestCachedChapter?: number;
 
   // Reading progress
   readingStatus: ReadingStatus;
@@ -294,6 +296,7 @@ export interface NovelRecord {
 
   // Files & cover
   coverPath?: string; // Absolute path to cover image file
+  coverUrl?: string; // Direct renderer-accessible URL (e.g. syosetu-cover://...)
   coverPalette: CoverPalette;
   epubPath?: string;
   kepubPath?: string;

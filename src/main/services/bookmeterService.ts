@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import type * as cheerio from 'cheerio';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -11,6 +11,7 @@ import {
   BookmeterShelf,
   BookmeterSyncResult,
 } from '../../shared/types';
+import { getCheerio } from './lazyDeps';
 import { LibraryStore } from './libraryStore';
 import { ensureAppDirs } from './paths';
 import { FetchImpl, sleep } from './syosetuClient';
@@ -118,7 +119,7 @@ export function parseBookmeterShelfJson(
 }
 
 export function parseBookmeterBooksHtml(html: string): BookmeterSearchItem[] {
-  const $ = cheerio.load(html);
+  const $ = getCheerio().load(html);
   const items: BookmeterSearchItem[] = [];
   const seen = new Set<string>();
 
@@ -262,9 +263,9 @@ export class BookmeterService {
     this.state = this.loadFromDisk();
   }
 
-  private getDbPath(): string {
+  private getDbPath(ensureDir = false): string {
     const paths = this.store.getLibraryPaths();
-    ensureAppDirs(paths);
+    if (ensureDir) ensureAppDirs(paths);
     return path.join(paths.dataDir, 'bookmeter.json');
   }
 
@@ -276,7 +277,7 @@ export class BookmeterService {
       isSignedIn: false,
       books: {},
     };
-    const dbPath = this.getDbPath();
+    const dbPath = this.getDbPath(false);
     if (!fs.existsSync(dbPath)) return fallback;
     try {
       const parsed = JSON.parse(fs.readFileSync(dbPath, 'utf-8')) as Partial<BookmeterStoreFile>;
@@ -295,9 +296,9 @@ export class BookmeterService {
   }
 
   private persist(): void {
-    const dbPath = this.getDbPath();
+    const dbPath = this.getDbPath(true);
     const tmp = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf-8');
+    fs.writeFileSync(tmp, JSON.stringify(this.state), 'utf-8');
     fs.renameSync(tmp, dbPath);
   }
 
@@ -387,7 +388,7 @@ export class BookmeterService {
     });
     if (!res.ok) return null;
     const html = await res.text();
-    const $ = cheerio.load(html);
+    const $ = getCheerio().load(html);
 
     // Find logged-in user link /users/<id>
     const userHref =
@@ -430,7 +431,7 @@ export class BookmeterService {
       });
       if (profileRes.ok) {
         const html = await profileRes.text();
-        const $ = cheerio.load(html);
+        const $ = getCheerio().load(html);
         const name =
           $('.userdata-side__name, .user-header__name, h1').first().text().trim() ||
           $('title').text().replace(/の読書メーター.*$/, '').trim();
@@ -621,7 +622,7 @@ export class BookmeterService {
           }
         }
 
-        const $ = cheerio.load(html);
+        const $ = getCheerio().load(html);
         const nextPagePattern = new RegExp(`[?&]page=${page + 1}(?:&|$)`);
         const hasNextLink =
           $('a[rel="next"], .pagination__item--next a, .bm-pagination__link--next').length > 0 ||
@@ -690,7 +691,7 @@ export class BookmeterService {
 
     // Fallback if Bookmeter returns a lazy-loader shell pointing to a partial endpoint
     if (parsed.length === 0) {
-      const $ = cheerio.load(html);
+      const $ = getCheerio().load(html);
       const lazyPath = $('#js-lazy-loader').attr('data-path');
       if (lazyPath) {
         const lazyUrl = new URL(lazyPath, BOOKMETER_BASE);
@@ -869,7 +870,7 @@ export class BookmeterService {
           message = 'Saved locally (Bookmeter session expired — please sign in again).';
         } else if (pageRes.ok) {
           const html = await pageRes.text();
-          const $ = cheerio.load(html);
+          const $ = getCheerio().load(html);
           const csrfToken =
             $('meta[name="csrf-token"]').attr('content') ||
             $('input[name="authenticity_token"]').first().attr('value') ||

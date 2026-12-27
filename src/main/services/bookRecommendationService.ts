@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import type * as cheerio from 'cheerio';
 import {
   BookRecommendationCategory,
   BookRecommendationFeedResult,
@@ -8,6 +8,7 @@ import {
   BookmeterSearchItem,
 } from '../../shared/types';
 import { BookmeterService } from './bookmeterService';
+import { getCheerio } from './lazyDeps';
 import { FetchImpl } from './syosetuClient';
 
 const DEFAULT_USER_AGENT =
@@ -77,7 +78,7 @@ function cleanAuthorName(raw: string): string {
  * Parse Japan Booksellers' Award (本屋大賞) year page HTML from hontai.or.jp.
  */
 export function parseHontaiYearHtml(html: string, yearLabel: string): BookRecommendationItem[] {
-  const $ = cheerio.load(html);
+  const $ = getCheerio().load(html);
   const items: BookRecommendationItem[] = [];
   const seen = new Set<string>();
 
@@ -159,7 +160,7 @@ export function parseBunshunAwardListHtml(
   html: string,
   award: 'naoki' | 'akutagawa'
 ): BookRecommendationItem[] {
-  const $ = cheerio.load(html);
+  const $ = getCheerio().load(html);
   const items: BookRecommendationItem[] = [];
   const seen = new Set<string>();
   const awardName = award === 'naoki' ? '直木賞' : '芥川賞';
@@ -208,7 +209,7 @@ export function parseBunshunAwardListHtml(
  * Parse Tohan Weekly Bestsellers HTML from tohan.jp/bestsellers/.
  */
 export function parseTohanBestsellersHtml(html: string): BookRecommendationItem[] {
-  const $ = cheerio.load(html);
+  const $ = getCheerio().load(html);
   const items: BookRecommendationItem[] = [];
   const seen = new Set<string>();
 
@@ -260,7 +261,7 @@ export function parseWikipediaAwardHtml(
     maxItems?: number;
   }
 ): BookRecommendationItem[] {
-  const $ = cheerio.load(html);
+  const $ = getCheerio().load(html);
   const items: BookRecommendationItem[] = [];
   const seen = new Set<string>();
   const maxItems = config.maxItems ?? 36;
@@ -382,7 +383,7 @@ export class BookRecommendationService {
   private async fetchHontaiBooks(): Promise<BookRecommendationItem[]> {
     return this.cachedSource('hontai', async () => {
       const indexHtml = await this.fetchText('https://www.hontai.or.jp/history/index.html');
-      const $ = cheerio.load(indexHtml);
+      const $ = getCheerio().load(indexHtml);
       const yearLinks: Array<{ url: string; year: string }> = [];
       const seenYears = new Set<string>();
 

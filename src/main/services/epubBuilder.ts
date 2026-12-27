@@ -1,6 +1,5 @@
-import * as cheerio from 'cheerio';
+import type * as cheerio from 'cheerio';
 import fs from 'fs';
-import JSZip from 'jszip';
 import path from 'path';
 import {
   ChapterMeta,
@@ -10,6 +9,7 @@ import {
   SpacingMode,
 } from '../../shared/types';
 import { getMimeTypeForPath, normalizeCoverForEbook } from './coverService';
+import { getCheerio, getJSZip } from './lazyDeps';
 import {
   AppPaths,
   ensureAppDirs,
@@ -73,7 +73,7 @@ export function transformChapterFragment(params: {
   const { rawHtml, spacingMode, autoTateChuYoko, isVertical, isKepub, imagePathMap, spanCounter } = params;
   if (!rawHtml || !rawHtml.trim()) return '';
 
-  const $ = cheerio.load(`<div id="__root__">${rawHtml}</div>`, { xml: false });
+  const $ = getCheerio().load(`<div id="__root__">${rawHtml}</div>`, { xml: false });
   const root = $('#__root__');
 
   // Remove script/style/iframe if any
@@ -548,6 +548,7 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
     throw new Error('No cached chapters available in the selected range to build the ebook.');
   }
 
+  const JSZip = getJSZip();
   const zip = new JSZip();
 
   // 1. EPUB3 SPEC: mimetype MUST be first entry and UNCOMPRESSED (STORE)

@@ -2,7 +2,7 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import initSqlJs, { SqlJsStatic } from 'sql.js';
+import type { SqlJsStatic } from 'sql.js';
 import { promisify } from 'util';
 import {
   ExportFormat,
@@ -12,7 +12,6 @@ import {
   NovelRecord,
   ReadingStatus,
 } from '../../shared/types';
-import { buildEbook } from './epubBuilder';
 import { LibraryStore } from './libraryStore';
 import { sanitizeFilename } from './paths';
 
@@ -42,6 +41,10 @@ let sqlJsPromise: Promise<SqlJsStatic> | null = null;
 
 async function getSqlJs(): Promise<SqlJsStatic> {
   if (!sqlJsPromise) {
+    // Lazy-load sql.js so startup never pays its module load cost unless a Kobo is synced
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const mod = require('sql.js');
+    const initSqlJs = mod.default || mod;
     sqlJsPromise = initSqlJs({
       locateFile: (file: string) => {
         try {
@@ -55,7 +58,16 @@ async function getSqlJs(): Promise<SqlJsStatic> {
       },
     });
   }
-  return sqlJsPromise;
+  return sqlJsPromise!;
+}
+
+async function pathExistsAsync(targetPath: string): Promise<boolean> {
+  try {
+    await fs.promises.access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function extractChapterFromBookmark(
@@ -110,16 +122,21 @@ export function formatKoboSubfolder(template: string, novel: NovelRecord): strin
   return segments.join('/');
 }
 
-function inspectKoboMount(mountPath: string, isCustomPath = false): KoboDevice | null {
+async function inspectKoboMountAsync(
+  mountPath: string,
+  isCustomPath = false
+): Promise<KoboDevice | null> {
   try {
-    if (!fs.existsSync(mountPath)) return null;
+    if (!(await pathExistsAsync(mountPath))) return null;
     const koboDir = path.join(mountPath, '.kobo');
     const dbPath = path.join(koboDir, 'KoboReader.sqlite');
     const versionPath = path.join(koboDir, 'version');
 
-    const hasKoboDir = fs.existsSync(koboDir);
-    const hasDatabase = fs.existsSync(dbPath);
-    const hasVersion = fs.existsSync(versionPath);
+    const [hasKoboDir, hasDatabase, hasVersion] = await Promise.all([
+      pathExistsAsync(koboDir),
+      pathExistsAsync(dbPath),
+      pathExistsAsync(versionPath),
+    ]);
 
     if (!isCustomPath && !hasKoboDir && !hasDatabase && !hasVersion) {
       return null;
@@ -131,7 +148,7 @@ function inspectKoboMount(mountPath: string, isCustomPath = false): KoboDevice |
 
     if (hasVersion) {
       try {
-        const raw = fs.readFileSync(versionPath, 'utf-8').trim();
+        const raw = (await fs.promises.readFile(versionPath, 'utf-8')).trim();
         const parts = raw.split(',');
         if (parts.length >= 1 && parts[0]) serial = parts[0].trim();
         if (parts.length >= 3 && parts[2]) firmwareVersion = parts[2].trim();
@@ -147,11 +164,13 @@ function inspectKoboMount(mountPath: string, isCustomPath = false): KoboDevice |
     let totalBytes: number | undefined;
     let freeBytes: number | undefined;
     try {
-      const stat = fs.statfsSync(mountPath);
-      totalBytes = Number(stat.blocks) * Number(stat.bsize);
-      freeBytes = Number(stat.bavail) * Number(stat.bsize);
+      if (typeof fs.promises.statfs === 'function') {
+        const stat = await fs.promises.statfs(mountPath);
+        totalBytes = Number(stat.blocks) * Number(stat.bsize);
+        freeBytes = Number(stat.bavail) * Number(stat.bsize);
+      }
     } catch {
-      // statfsSync may not be available on every virtual filesystem
+      // statfs may not be available on every virtual filesystem
     }
 
     const volumeName = path.basename(mountPath) || mountPath;
@@ -180,66 +199,66 @@ export class KoboService {
   }
 
   public async detectDevices(): Promise<KoboDevice[]> {
-    const found: KoboDevice[] = [];
+    const candidates: Array<{ mountPath: string; isCustom: boolean }> = [];
     const seenPaths = new Set<string>();
 
-    const tryAdd = (candidatePath: string, isCustom = false) => {
+    const queueCandidate = (candidatePath: string, isCustom = false) => {
       const normalized = path.resolve(candidatePath);
       if (seenPaths.has(normalized)) return;
-      const dev = inspectKoboMount(normalized, isCustom);
-      if (dev) {
-        seenPaths.add(normalized);
-        found.push(dev);
-      }
+      seenPaths.add(normalized);
+      candidates.push({ mountPath: normalized, isCustom });
     };
 
     // 1. Check user-configured custom mount path (useful for custom mount points or testing)
     const customPath = this.store.getSettings().koboCustomMountPath?.trim();
-    if (customPath && fs.existsSync(customPath)) {
-      tryAdd(customPath, true);
+    if (customPath && (await pathExistsAsync(customPath))) {
+      queueCandidate(customPath, true);
     }
 
-    // 2. Platform-specific USB mount discovery
+    // 2. Platform-specific USB mount discovery (all async to avoid blocking main event loop)
     if (process.platform === 'darwin') {
       const volumesDir = '/Volumes';
-      if (fs.existsSync(volumesDir)) {
-        try {
-          for (const entry of fs.readdirSync(volumesDir)) {
-            tryAdd(path.join(volumesDir, entry));
-          }
-        } catch {
-          // ignore permission errors
+      try {
+        const entries = await fs.promises.readdir(volumesDir);
+        for (const entry of entries) {
+          queueCandidate(path.join(volumesDir, entry));
         }
+      } catch {
+        // ignore permission errors or missing dir
       }
     } else if (process.platform === 'win32') {
-      // Scan mounted drive letters D:\ through Z:\
-      for (let code = 68; code <= 90; code++) {
-        const drive = `${String.fromCharCode(code)}:\\`;
-        try {
-          if (fs.existsSync(path.join(drive, '.kobo'))) {
-            tryAdd(drive);
-          }
-        } catch {
-          // ignore inaccessible drives
-        }
+      // Scan mounted drive letters D:\ through Z:\ concurrently
+      const driveChecks = Array.from({ length: 23 }, (_, i) => `${String.fromCharCode(68 + i)}:\\`);
+      const hits = await Promise.all(
+        driveChecks.map(async (drive) =>
+          (await pathExistsAsync(path.join(drive, '.kobo'))) ? drive : null
+        )
+      );
+      for (const drive of hits) {
+        if (drive) queueCandidate(drive);
       }
     } else {
       // Linux mount locations
       const user = os.userInfo().username;
       const roots = [`/media/${user}`, `/run/media/${user}`, '/media', '/mnt'];
-      for (const root of roots) {
-        if (!fs.existsSync(root)) continue;
-        try {
-          for (const entry of fs.readdirSync(root)) {
-            tryAdd(path.join(root, entry));
+      await Promise.all(
+        roots.map(async (root) => {
+          try {
+            const entries = await fs.promises.readdir(root);
+            for (const entry of entries) {
+              queueCandidate(path.join(root, entry));
+            }
+          } catch {
+            // ignore missing/inaccessible mount roots
           }
-        } catch {
-          // ignore
-        }
-      }
+        })
+      );
     }
 
-    return found;
+    const inspected = await Promise.all(
+      candidates.map((c) => inspectKoboMountAsync(c.mountPath, c.isCustom))
+    );
+    return inspected.filter((dev): dev is KoboDevice => dev !== null);
   }
 
   public async readKoboBooks(mountPath: string): Promise<KoboBookEntry[]> {
@@ -680,6 +699,7 @@ export class KoboService {
           metaUpdatedSinceBuild;
 
         if (needsRebuild) {
+          const { buildEbook } = await import('./epubBuilder');
           const built = await buildEbook({
             novel,
             paths,

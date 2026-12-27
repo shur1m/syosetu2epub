@@ -273,6 +273,7 @@ button {
   display: flex;
   flex-direction: column;
   user-select: none;
+  contain: layout style paint;
 }
 
 .sidebar-drag-header {
@@ -674,6 +675,30 @@ button {
   min-height: 0;
   display: flex;
   overflow: hidden;
+  position: relative;
+}
+
+.view-pane-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* Fallback for browsers without content-visibility: hidden */
+.view-pane-host.is-view-hidden {
+  display: none;
+}
+
+@supports (content-visibility: hidden) {
+  .view-pane-host.is-view-hidden {
+    display: flex;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    content-visibility: hidden;
+  }
 }
 
 .library-pane {
@@ -735,6 +760,19 @@ button {
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
   box-shadow: var(--shadow-xs);
   position: relative;
+  contain: layout style paint;
+}
+
+/* Defer off-screen layout/paint strictly for below-the-fold cards */
+.book-card:nth-child(n + 13) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 182px auto 360px;
+}
+
+@supports not (content-visibility: auto) {
+  .book-card:nth-child(n + 13) {
+    contain: layout style paint;
+  }
 }
 
 .book-card:hover {
@@ -845,13 +883,12 @@ button {
 }
 
 .badge-kobo {
-  background: rgba(20, 48, 35, 0.88);
+  background: rgba(20, 48, 35, 0.94);
   color: #d6f5e3;
-  backdrop-filter: blur(4px);
 }
 
 .badge-kobo-stale {
-  background: rgba(158, 107, 36, 0.92);
+  background: rgba(158, 107, 36, 0.94);
   color: #fff8eb;
 }
 
@@ -984,6 +1021,11 @@ button {
   transition: background 0.12s ease;
 }
 
+.book-table tbody tr:nth-child(n + 20) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 69px;
+}
+
 .book-table tbody tr:hover {
   background: var(--bg-hover);
 }
@@ -1010,6 +1052,7 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  contain: layout style paint;
 }
 
 .drawer-header {
@@ -1201,16 +1244,19 @@ button {
 .chapter-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  flex-shrink: 0;
   max-height: 340px;
   overflow-y: auto;
+  contain: layout style paint;
 }
 
 .chapter-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  height: 34px;
+  flex-shrink: 0;
+  padding: 0 8px;
   border-radius: var(--radius-sm);
   font-size: 12.5px;
   transition: background 0.12s ease;
@@ -1241,11 +1287,17 @@ button {
 }
 
 .chapter-arc-header {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  flex-shrink: 0;
   font-size: 11px;
   font-weight: 700;
   color: var(--accent-indigo);
-  padding: 8px 8px 3px;
-  margin-top: 4px;
+  padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Forms */

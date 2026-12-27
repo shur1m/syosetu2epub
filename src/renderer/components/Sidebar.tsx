@@ -63,7 +63,7 @@ function formatBytesAmount(bytes?: number): string {
   return `${Math.round(mb)} MB`;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
   novels,
   bookmeterBooks,
   bookmeterStatus,
@@ -80,45 +80,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isSyncingBookmeter,
   onOpenSettings,
   isMac,
-}) => {
+}) {
   const { t } = useI18n();
 
-  const novelShelfCounts = {
-    reading: 0,
-    read: 0,
-    stacked: 0,
-    wish: 0,
-  };
-  for (const n of novels) {
-    const shelf = getNovelCanonicalShelf(n);
-    if (shelf) novelShelfCounts[shelf]++;
-  }
+  const { counts, shelves } = React.useMemo(() => {
+    const novelShelfCounts = {
+      reading: 0,
+      read: 0,
+      stacked: 0,
+      wish: 0,
+    };
+    let onHold = 0;
+    let updates = 0;
+    let onKobo = 0;
+    const shelfMap = new Map<string, number>();
 
-  const bmShelfCounts = {
-    reading: bookmeterBooks.filter((b) => b.shelf === 'reading').length,
-    read: bookmeterBooks.filter((b) => b.shelf === 'read').length,
-    stacked: bookmeterBooks.filter((b) => b.shelf === 'stacked').length,
-    wish: bookmeterBooks.filter((b) => b.shelf === 'wish').length,
-  };
-
-  const counts = {
-    all: novels.length + bookmeterBooks.length,
-    reading: novelShelfCounts.reading + bmShelfCounts.reading,
-    completed: novelShelfCounts.read + bmShelfCounts.read,
-    stacked: novelShelfCounts.stacked + bmShelfCounts.stacked,
-    wish: novelShelfCounts.wish + bmShelfCounts.wish,
-    on_hold: novels.filter((n) => n.readingStatus === 'on_hold' || n.readingStatus === 'dropped').length,
-    updates: novels.filter(hasNewChaptersUpdate).length,
-    on_kobo: novels.filter((n) => Boolean(n.koboSync?.filePath)).length,
-  };
-
-  const shelfCounts = new Map<string, number>();
-  for (const n of novels) {
-    for (const shelf of n.shelves) {
-      shelfCounts.set(shelf, (shelfCounts.get(shelf) || 0) + 1);
+    for (let i = 0; i < novels.length; i++) {
+      const n = novels[i];
+      const shelf = getNovelCanonicalShelf(n);
+      if (shelf) novelShelfCounts[shelf]++;
+      if (n.readingStatus === 'on_hold' || n.readingStatus === 'dropped') onHold++;
+      if (hasNewChaptersUpdate(n)) updates++;
+      if (n.koboSync?.filePath) onKobo++;
+      for (let j = 0; j < n.shelves.length; j++) {
+        const s = n.shelves[j];
+        shelfMap.set(s, (shelfMap.get(s) || 0) + 1);
+      }
     }
-  }
-  const shelves = Array.from(shelfCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+    const bmShelfCounts = {
+      reading: 0,
+      read: 0,
+      stacked: 0,
+      wish: 0,
+    };
+    for (let i = 0; i < bookmeterBooks.length; i++) {
+      const s = bookmeterBooks[i].shelf;
+      if (s in bmShelfCounts) bmShelfCounts[s]++;
+    }
+
+    return {
+      counts: {
+        all: novels.length + bookmeterBooks.length,
+        reading: novelShelfCounts.reading + bmShelfCounts.reading,
+        completed: novelShelfCounts.read + bmShelfCounts.read,
+        stacked: novelShelfCounts.stacked + bmShelfCounts.stacked,
+        wish: novelShelfCounts.wish + bmShelfCounts.wish,
+        on_hold: onHold,
+        updates,
+        on_kobo: onKobo,
+      },
+      shelves: Array.from(shelfMap.entries()).sort((a, b) => a[0].localeCompare(b[0])),
+    };
+  }, [novels, bookmeterBooks]);
+
   const primaryKobo = koboDevices[0];
   const freeAmt = formatBytesAmount(primaryKobo?.freeBytes);
   const bmConnected = Boolean(bookmeterStatus?.userId || bookmeterStatus?.isSignedIn);
@@ -427,4 +442,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});
