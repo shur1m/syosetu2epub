@@ -110,7 +110,11 @@ export const BookDetailDrawer: React.FC<BookDetailDrawerProps> = ({
 
   const displayTitle = novel.customTitle || novel.title;
   const theme = getCoverTheme(novel.coverPalette);
-  const newChapters = Math.max(0, novel.totalRemoteChapters - novel.cachedChapters);
+  const highestCachedIndex =
+    novel.chapters.length > 0
+      ? novel.chapters.reduce((max, ch) => (ch.cached && ch.index > max ? ch.index : max), 0)
+      : novel.cachedChapters;
+  const newChapters = Math.max(0, novel.totalRemoteChapters - highestCachedIndex);
   const totalDenom = Math.max(novel.cachedChapters, novel.totalRemoteChapters, 1);
   const primaryKobo = koboDevices[0];
   const koboOutdated =

@@ -82,4 +82,148 @@ describe('DownloadManager addNovel progress lifecycle', () => {
     expect(events[0].seriesCode).toBe('n1111aa');
     expect(events[1].seriesCode).toBe('n1111aa');
   });
+
+  it('continueDownload(all_new) only downloads chapters after the highest cached chapter', async () => {
+    const fetchedIndices: number[] = [];
+    const chapters = Array.from({ length: 5 }, (_, i) => ({
+      index: i + 1,
+      title: `第${i + 1}話`,
+      url: `https://ncode.syosetu.com/n2222bb/${i + 1}/`,
+    }));
+
+    const fakeClient = {
+      setRequestDelay: vi.fn(),
+      fetchNovelToc: vi.fn(async () => ({
+        seriesCode: 'n2222bb',
+        sourceSite: 'ncode' as const,
+        url: 'https://ncode.syosetu.com/n2222bb/',
+        title: '連載小説',
+        author: '作者',
+        synopsis: '',
+        publicationStatus: 'ongoing' as const,
+        isShortStory: false,
+        chapters,
+      })),
+      fetchOrLoadChapterHtml: vi.fn(async ({ chapterIndex, cachePath }) => {
+        fetchedIndices.push(chapterIndex);
+        fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+        fs.writeFileSync(
+          cachePath,
+          `<div class="p-novel__text"><p>本文 ${chapterIndex}</p></div>`,
+          'utf-8'
+        );
+        return { html: `<p>本文 ${chapterIndex}</p>`, fromCache: false };
+      }),
+      parseChapterHtml: vi.fn((html: string, title: string) => ({
+        title,
+        prefaceHtml: '',
+        bodyHtml: html,
+        afterwordHtml: '',
+        imageUrls: [],
+      })),
+    };
+
+    const manager = new DownloadManager(store, fakeClient as any);
+    // Initial download of chapters 1..3
+    await manager.addNovel({
+      urlOrCode: 'n2222bb',
+      downloadMode: 'first_n',
+      firstN: 3,
+    });
+    expect(fetchedIndices).toEqual([1, 2, 3]);
+
+    // Continue with all_new -> should ONLY fetch chapters 4 and 5, never 1..3
+    fetchedIndices.length = 0;
+    const progressEvents: DownloadTaskProgress[] = [];
+    manager.onProgress((p) => progressEvents.push(p));
+
+    const updated = await manager.continueDownload({
+      seriesCode: 'n2222bb',
+      mode: 'all_new',
+    });
+
+    expect(fetchedIndices).toEqual([4, 5]);
+    expect(updated.cachedChapters).toBe(5);
+    const dlEvents = progressEvents.filter((e) => e.phase === 'downloading');
+    expect(dlEvents.map((e) => `${e.current}/${e.total}`)).toEqual(['1/2', '2/2']);
+  });
+
+  it('continueDownload(more_n) continues after the highest cached chapter even if earlier chapters are uncached', async () => {
+    const fetchedIndices: number[] = [];
+    const chapters = Array.from({ length: 8 }, (_, i) => ({
+      index: i + 1,
+      title: `第${i + 1}話`,
+      url: `https://ncode.syosetu.com/n3333cc/${i + 1}/`,
+    }));
+
+    const fakeClient = {
+      setRequestDelay: vi.fn(),
+      fetchNovelToc: vi.fn(async () => ({
+        seriesCode: 'n3333cc',
+        sourceSite: 'ncode' as const,
+        url: 'https://ncode.syosetu.com/n3333cc/',
+        title: '途中から読む小説',
+        author: '作者',
+        synopsis: '',
+        publicationStatus: 'ongoing' as const,
+        isShortStory: false,
+        chapters,
+      })),
+      fetchOrLoadChapterHtml: vi.fn(async ({ chapterIndex, cachePath }) => {
+        fetchedIndices.push(chapterIndex);
+        fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+        fs.writeFileSync(
+          cachePath,
+          `<div class="p-novel__text"><p>本文 ${chapterIndex}</p></div>`,
+          'utf-8'
+        );
+        return { html: `<p>本文 ${chapterIndex}</p>`, fromCache: false };
+      }),
+      parseChapterHtml: vi.fn((html: string, title: string) => ({
+        title,
+        prefaceHtml: '',
+        bodyHtml: html,
+        afterwordHtml: '',
+        imageUrls: [],
+      })),
+    };
+
+    const manager = new DownloadManager(store, fakeClient as any);
+    // Download range 3..4
+    await manager.addNovel({
+      urlOrCode: 'n3333cc',
+      downloadMode: 'range',
+      minChapter: 3,
+      maxChapter: 4,
+    });
+    expect(fetchedIndices).toEqual([3, 4]);
+
+    // Continue +2 more -> should fetch 5 and 6 (NOT 1 and 2!)
+    fetchedIndices.length = 0;
+    await manager.continueDownload({
+      seriesCode: 'n3333cc',
+      mode: 'more_n',
+      moreCount: 2,
+    });
+    expect(fetchedIndices).toEqual([5, 6]);
+
+    // Continue +10 more -> should fetch 7 and 8
+    fetchedIndices.length = 0;
+    await manager.continueDownload({
+      seriesCode: 'n3333cc',
+      mode: 'more_n',
+      moreCount: 10,
+    });
+    expect(fetchedIndices).toEqual([7, 8]);
+
+    // Continue again when already at chapter 8 -> should download 0 chapters (never restart at 1)
+    fetchedIndices.length = 0;
+    await manager.continueDownload({
+      seriesCode: 'n3333cc',
+      mode: 'more_n',
+      moreCount: 10,
+    });
+    expect(fetchedIndices).toEqual([]);
+  });
 });
+

@@ -249,7 +249,18 @@ export class DownloadManager {
       const toc = await this.client.fetchNovelToc(
         existing.url,
         existing.sourceSite,
-        controller.signal
+        controller.signal,
+        (page, totalPages) => {
+          this.emit({
+            taskId,
+            seriesCode: existing.seriesCode,
+            title: existing.customTitle || existing.title,
+            phase: 'fetching_toc',
+            current: page,
+            total: totalPages,
+            message: `Checking chapter list (page ${page}/${totalPages})…`,
+          });
+        }
       );
 
       const novel = this.store.patchNovel(existing.seriesCode, {
@@ -263,19 +274,38 @@ export class DownloadManager {
         lastCheckedAt: new Date().toISOString(),
       });
 
-      let minCh = 1;
-      let maxCh = toc.chapters.length;
+      const highestCachedIndex = novel.chapters.reduce(
+        (max, ch) => (ch.cached && ch.index > max ? ch.index : max),
+        0
+      );
 
-      if (req.mode === 'more_n') {
-        const more = Math.max(1, req.moreCount || 10);
-        // Find highest contiguous cached chapter or total cached count
-        const uncached = novel.chapters.filter((c) => !c.cached).slice(0, more);
-        if (uncached.length > 0) {
-          minCh = uncached[0].index;
-          maxCh = uncached[uncached.length - 1].index;
+      let minCh = highestCachedIndex + 1;
+      let maxCh = novel.totalRemoteChapters;
+
+      if (req.mode === 'all_new') {
+        const uncachedAfter = novel.chapters.filter(
+          (c) => c.index > highestCachedIndex && !c.cached
+        );
+        if (uncachedAfter.length > 0) {
+          minCh = uncachedAfter[0].index;
+          maxCh = uncachedAfter[uncachedAfter.length - 1].index;
         } else {
+          // Already up to date; skip downloading and just rebuild
           minCh = 1;
-          maxCh = novel.totalRemoteChapters;
+          maxCh = 0;
+        }
+      } else if (req.mode === 'more_n') {
+        const more = Math.max(1, req.moreCount || 10);
+        const uncachedAfter = novel.chapters
+          .filter((c) => c.index > highestCachedIndex && !c.cached)
+          .slice(0, more);
+        if (uncachedAfter.length > 0) {
+          minCh = uncachedAfter[0].index;
+          maxCh = uncachedAfter[uncachedAfter.length - 1].index;
+        } else {
+          // No newer uncached chapters left; skip downloading and just rebuild
+          minCh = 1;
+          maxCh = 0;
         }
       } else if (req.mode === 'range') {
         minCh = Math.max(1, req.minChapter || 1);
@@ -335,7 +365,16 @@ export class DownloadManager {
     const paths = this.store.getLibraryPaths();
     const displayTitle = novel.customTitle || novel.title;
 
-    const targets = novel.chapters.filter((c) => c.index >= minChapter && c.index <= maxChapter);
+    // Only download chapters in the requested range that are not already cached on disk
+    const targets =
+      minChapter <= maxChapter
+        ? novel.chapters.filter(
+            (c) =>
+              c.index >= minChapter &&
+              c.index <= maxChapter &&
+              !fs.existsSync(getChapterCachePath(paths, novel.seriesCode, c.index))
+          )
+        : [];
     let downloadedNow = 0;
 
     for (let i = 0; i < targets.length; i++) {
@@ -344,7 +383,6 @@ export class DownloadManager {
       }
       const ch = targets[i];
       const cachePath = getChapterCachePath(paths, novel.seriesCode, ch.index);
-      const alreadyCached = fs.existsSync(cachePath);
 
       this.emit({
         taskId,
@@ -353,9 +391,7 @@ export class DownloadManager {
         phase: 'downloading',
         current: i + 1,
         total: targets.length,
-        message: alreadyCached
-          ? `Cached ${i + 1}/${targets.length}: ${ch.title}`
-          : `Downloading ${i + 1}/${targets.length}: ${ch.title}`,
+        message: `Downloading ${i + 1}/${targets.length}: ${ch.title}`,
       });
 
       const res = await this.client.fetchOrLoadChapterHtml({
