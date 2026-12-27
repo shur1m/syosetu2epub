@@ -9,7 +9,7 @@ import {
   NovelRecord,
   SpacingMode,
 } from '../../shared/types';
-import { getMimeTypeForPath } from './coverService';
+import { getMimeTypeForPath, normalizeCoverForEbook } from './coverService';
 import {
   AppPaths,
   ensureAppDirs,
@@ -414,44 +414,85 @@ nav#toc ol.arc-chapters {
 `;
 
 const TITLEPAGE_CSS = `@charset "UTF-8";
+@namespace "http://www.w3.org/1999/xhtml";
+@namespace epub "http://www.idpf.org/2007/ops";
+
+@page {
+  margin: 3% 4%;
+}
+
 html {
+  -ms-writing-mode: lr-tb;
+  -epub-writing-mode: horizontal-tb;
+  -webkit-writing-mode: horizontal-tb;
   writing-mode: horizontal-tb;
+  direction: ltr;
   font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif;
 }
 body {
   margin: 0;
-  padding: 8% 10%;
+  padding: 0;
   text-align: center;
-  line-height: 1.7;
+  line-height: 1.65;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+.titlepage {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0.8em 0.4em;
 }
 .titlepage-maintitle {
-  font-size: 1.7em;
+  font-size: 1.35em;
   font-weight: bold;
-  margin: 1em 0 0.6em;
+  line-height: 1.4;
+  margin: 0.4em 0 0.5em;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
 }
 .titlepage-creator {
-  font-size: 1.05em;
-  margin: 0.8em 0 1.4em;
+  font-size: 0.95em;
+  margin: 0.4em 0 1em;
   color: #555;
 }
 .titlepage-synopsis {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
   text-align: left;
-  font-size: 0.9em;
-  line-height: 1.8;
-  margin: 1.5em auto 0;
-  padding-top: 1.2em;
+  font-size: 0.88em;
+  line-height: 1.75;
+  margin: 1em 0 0;
+  padding-top: 0.9em;
   border-top: 1px solid #bbb;
-  max-width: 36em;
-  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.titlepage-synopsis p {
+  margin: 0 0 0.6em;
+  text-indent: 0;
+}
+.titlepage-synopsis p.synopsis-spacer {
+  margin: 0 0 0.4em;
+}
+.titlepage-synopsis p:last-child {
+  margin-bottom: 0;
 }
 .titlepage-meta {
-  margin-top: 2em;
+  margin-top: 1.4em;
   font-size: 0.78em;
   color: #777;
 }
 `;
 
 const COVER_CSS = `@charset "UTF-8";
+@page {
+  margin: 0;
+  padding: 0;
+}
 html, body {
   margin: 0;
   padding: 0;
@@ -459,7 +500,6 @@ html, body {
   height: 100%;
   overflow: hidden;
   text-align: center;
-  background: #000;
 }
 div.cover-wrap {
   width: 100%;
@@ -467,6 +507,11 @@ div.cover-wrap {
   margin: 0;
   padding: 0;
   text-align: center;
+}
+svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 img.cover-img {
   max-width: 100%;
@@ -535,12 +580,12 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
   let hasCover = false;
   let coverMetaTag = '';
   if (novel.coverPath && fs.existsSync(novel.coverPath)) {
-    const coverExt = path.extname(novel.coverPath).toLowerCase() || '.jpg';
-    const coverMime = getMimeTypeForPath(novel.coverPath);
-    const coverHref = `images/cover${coverExt}`;
-    const coverBuf = fs.readFileSync(novel.coverPath);
+    const rawExt = path.extname(novel.coverPath).toLowerCase() || '.jpg';
+    const rawCoverBuf = fs.readFileSync(novel.coverPath);
+    const normalizedCover = normalizeCoverForEbook(rawCoverBuf, rawExt);
+    const coverHref = `images/cover${normalizedCover.ext}`;
 
-    zip.file(`OEBPS/${coverHref}`, coverBuf);
+    zip.file(`OEBPS/${coverHref}`, normalizedCover.buffer);
     zip.file('OEBPS/cover.css', COVER_CSS);
 
     const coverXhtml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -553,8 +598,8 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
   </head>
   <body epub:type="cover">
     <div class="cover-wrap">
-      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="100%" height="100%" viewBox="0 0 800 1200" preserveAspectRatio="xMidYMid meet">
-        <image width="800" height="1200" xlink:href="${coverHref}" />
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="100%" height="100%" viewBox="0 0 ${normalizedCover.width} ${normalizedCover.height}" preserveAspectRatio="xMidYMid meet">
+        <image width="${normalizedCover.width}" height="${normalizedCover.height}" xlink:href="${coverHref}" />
       </svg>
     </div>
   </body>
@@ -564,7 +609,7 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
 
     manifestItems.push(`<item media-type="text/css" href="cover.css" id="_cover.css" />`);
     manifestItems.push(
-      `<item media-type="${coverMime}" href="${coverHref}" id="cover-image" properties="cover-image" />`
+      `<item media-type="${normalizedCover.mime}" href="${coverHref}" id="cover-image" properties="cover-image" />`
     );
     manifestItems.push(
       `<item media-type="application/xhtml+xml" href="cover.xhtml" id="_cover.xhtml" properties="svg" />`
@@ -592,9 +637,53 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
       ? `収録範囲: 第${targetChapters[0].index}話 〜 第${targetChapters[targetChapters.length - 1].index}話`
       : `全${targetChapters.length}話収録`;
 
-  const synopsisBlock = novel.synopsis
-    ? `<div class="titlepage-synopsis">${escapeXml(novel.synopsis)}</div>`
-    : '';
+  const synopsisParagraphs = (novel.synopsis || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .reduce<string[]>((acc, line) => {
+      if (line.length === 0) {
+        if (acc.length > 0 && acc[acc.length - 1] !== '') {
+          acc.push('');
+        }
+      } else {
+        acc.push(line);
+      }
+      return acc;
+    }, []);
+  while (synopsisParagraphs.length > 0 && synopsisParagraphs[synopsisParagraphs.length - 1] === '') {
+    synopsisParagraphs.pop();
+  }
+
+  let titleSpanPara = 0;
+  const wrapTitleText = (text: string): string => {
+    const escaped = escapeXml(text);
+    if (!isKepub) return escaped;
+    titleSpanPara += 1;
+    return `<span class="koboSpan" id="kobo.${titleSpanPara}.1">${escaped}</span>`;
+  };
+
+  const synopsisBlock =
+    synopsisParagraphs.length > 0
+      ? `<div class="titlepage-synopsis">\n${synopsisParagraphs
+          .map((line) =>
+            line === ''
+              ? '        <p class="synopsis-spacer"><br /></p>'
+              : `        <p>${wrapTitleText(line)}</p>`
+          )
+          .join('\n')}\n      </div>`
+      : '';
+
+  const titleSection = `<section class="titlepage" epub:type="titlepage" title="扉">
+      <h1 class="titlepage-maintitle" epub:type="title">${wrapTitleText(displayTitle)}</h1>
+      <p class="titlepage-creator">${wrapTitleText(`作者: ${novel.author}`)}</p>
+      ${synopsisBlock}
+      <p class="titlepage-meta">${wrapTitleText(`${rangeLabel} ・ ${novel.seriesCode}`)}</p>
+    </section>`;
+
+  const titleBodyInner = isKepub
+    ? `<div id="book-columns"><div id="book-inner">\n    ${titleSection}\n    </div></div>`
+    : titleSection;
 
   const titlePageXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
@@ -605,12 +694,7 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
     <title>${escapeXml(displayTitle)}</title>
   </head>
   <body class="frontmatter" epub:type="frontmatter">
-    <section class="titlepage" epub:type="titlepage" title="扉">
-      <h1 class="titlepage-maintitle" epub:type="title">${escapeXml(displayTitle)}</h1>
-      <p class="titlepage-creator">作者: ${escapeXml(novel.author)}</p>
-      ${synopsisBlock}
-      <p class="titlepage-meta">${escapeXml(rangeLabel)} ・ ${escapeXml(novel.seriesCode)}</p>
-    </section>
+    ${titleBodyInner}
   </body>
 </html>
 `;
@@ -807,16 +891,7 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
     })
     .join('\n');
 
-  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ja" lang="ja"${htmlClass ? ` class="${htmlClass}"` : ''}>
-  <head>
-    <meta charset="utf-8" />
-    <link rel="stylesheet" href="style.css" type="text/css" />
-    <title>目次 - ${escapeXml(displayTitle)}</title>
-  </head>
-  <body class="frontmatter" epub:type="frontmatter">
-    <nav id="toc" class="toc" epub:type="toc">
+  const navInner = `<nav id="toc" class="toc" epub:type="toc">
       <h2>目次</h2>
       <ol>
         ${navListHtml}
@@ -830,7 +905,22 @@ export async function buildEbook(params: BuildEbookParams): Promise<BuildEbookRe
         <li><a epub:type="toc" href="nav.xhtml"><span>目次</span></a></li>
         <li><a epub:type="bodymatter" href="${startChapterFile}"><span>本文</span></a></li>
       </ol>
-    </nav>
+    </nav>`;
+
+  const navBodyInner = isKepub
+    ? `<div id="book-columns"><div id="book-inner">\n    ${navInner}\n    </div></div>`
+    : navInner;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ja" lang="ja"${htmlClass ? ` class="${htmlClass}"` : ''}>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="style.css" type="text/css" />
+    <title>目次 - ${escapeXml(displayTitle)}</title>
+  </head>
+  <body class="frontmatter" epub:type="frontmatter">
+    ${navBodyInner}
   </body>
 </html>
 `;

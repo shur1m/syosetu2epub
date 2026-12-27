@@ -483,6 +483,12 @@ function startBookmeterAutoSync(): void {
 
 function createWindow(): void {
   const isMac = process.platform === 'darwin';
+  const iconPath = path.join(app.getAppPath(), 'resources', 'icon.png');
+  const hasIcon = fs.existsSync(iconPath);
+
+  if (isMac && !app.isPackaged && hasIcon && app.dock) {
+    app.dock.setIcon(iconPath);
+  }
 
   mainWindow = new BrowserWindow({
     width: 1320,
@@ -491,6 +497,7 @@ function createWindow(): void {
     minHeight: 640,
     title: 'Syosetu2EPUB',
     backgroundColor: '#f6f3ec',
+    ...(!isMac && hasIcon ? { icon: iconPath } : {}),
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset',

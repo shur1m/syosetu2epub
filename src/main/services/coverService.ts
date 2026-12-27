@@ -71,6 +71,247 @@ export const COVER_PALETTES: Record<CoverPalette, PaletteColors> = {
   },
 };
 
+export const MAX_COVER_ASPECT_RATIO = 1.5; // Standard 2:3 ebook cover ratio (prevents overly tall covers on Kobo)
+export const MAX_COVER_WIDTH = 1000;
+export const MAX_COVER_HEIGHT = 1500;
+
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
+export interface CoverCropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface NormalizedCover {
+  buffer: Buffer;
+  ext: string;
+  mime: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * Computes a vertical crop rectangle if an image is taller than maxAspectRatio (height / width).
+ * Biases slightly toward the upper portion (35% from top) so titles and faces are preserved.
+ */
+export function computeCoverCropRect(
+  width: number,
+  height: number,
+  maxAspectRatio = MAX_COVER_ASPECT_RATIO
+): CoverCropRect | null {
+  if (width <= 0 || height <= 0) return null;
+  if (height / width <= maxAspectRatio + 0.01) return null;
+  const targetHeight = Math.max(1, Math.round(width * maxAspectRatio));
+  const y = Math.max(0, Math.round((height - targetHeight) * 0.35));
+  return {
+    x: 0,
+    y: Math.min(y, Math.max(0, height - targetHeight)),
+    width,
+    height: targetHeight,
+  };
+}
+
+/**
+ * Reads pixel dimensions from PNG, JPEG, GIF, WebP, or SVG buffers without external dependencies.
+ */
+export function readImageDimensions(buf: Buffer, ext: string): ImageDimensions | null {
+  if (!buf || buf.length < 8) return null;
+  const lowerExt = ext.toLowerCase();
+
+  // PNG: 8-byte signature + IHDR chunk (width @ 16, height @ 20)
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  ) {
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // GIF: GIF87a / GIF89a (width @ 6, height @ 8 LE)
+  if (
+    buf.length >= 10 &&
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46
+  ) {
+    const width = buf.readUInt16LE(6);
+    const height = buf.readUInt16LE(8);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // JPEG: SOI (FF D8) followed by marker segments; SOF0..SOF3/5..7/9..11/13..15 contain height/width
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 4 < buf.length) {
+      if (buf[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      while (offset < buf.length && buf[offset] === 0xff) {
+        offset += 1;
+      }
+      if (offset >= buf.length) break;
+      const marker = buf[offset];
+      offset += 1;
+      if (marker === 0xd9 || marker === 0xda) break; // EOI or SOS
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue; // standalone markers
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buf.length) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && offset + 7 < buf.length) {
+        const height = buf.readUInt16BE(offset + 3);
+        const width = buf.readUInt16BE(offset + 5);
+        if (width > 0 && height > 0) return { width, height };
+      }
+      offset += segLen;
+    }
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    buf.length >= 30 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    const chunk = buf.toString('ascii', 12, 16);
+    if (chunk === 'VP8 ' && buf.length >= 30) {
+      const width = buf.readUInt16LE(26) & 0x3fff;
+      const height = buf.readUInt16LE(28) & 0x3fff;
+      if (width > 0 && height > 0) return { width, height };
+    } else if (chunk === 'VP8L' && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      if (width > 0 && height > 0) return { width, height };
+    } else if (chunk === 'VP8X' && buf.length >= 30) {
+      const width = 1 + buf[24] + (buf[25] << 8) + (buf[26] << 16);
+      const height = 1 + buf[27] + (buf[28] << 8) + (buf[29] << 16);
+      if (width > 0 && height > 0) return { width, height };
+    }
+  }
+
+  // SVG: parse viewBox or width/height
+  if (lowerExt === '.svg' || buf.subarray(0, 256).toString('utf-8').includes('<svg')) {
+    const text = buf.subarray(0, 2048).toString('utf-8');
+    const vbMatch = /viewBox\s*=\s*["']\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i.exec(text);
+    if (vbMatch) {
+      const width = Math.round(Number(vbMatch[1]));
+      const height = Math.round(Number(vbMatch[2]));
+      if (width > 0 && height > 0) return { width, height };
+    }
+    const wMatch = /\bwidth\s*=\s*["']\s*([\d.]+)/i.exec(text);
+    const hMatch = /\bheight\s*=\s*["']\s*([\d.]+)/i.exec(text);
+    if (wMatch && hMatch) {
+      const width = Math.round(Number(wMatch[1]));
+      const height = Math.round(Number(hMatch[1]));
+      if (width > 0 && height > 0) return { width, height };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Normalizes a cover image for EPUB/KEPUB embedding:
+ * - Uses Electron's nativeImage when available to crop overly tall covers (height/width > 1.5),
+ *   downscale oversized images, and convert WebP (unsupported by Kobo Nickel) to JPEG.
+ * - Always returns accurate pixel dimensions for cover.xhtml's SVG viewBox.
+ */
+export function normalizeCoverForEbook(buf: Buffer, rawExt: string): NormalizedCover {
+  let ext = (rawExt || '.jpg').toLowerCase();
+  if (ext === '.jpeg') ext = '.jpg';
+
+  if (ext !== '.svg') {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const electron = require('electron');
+      const nativeImage = electron?.nativeImage;
+      if (nativeImage && typeof nativeImage.createFromBuffer === 'function') {
+        let img = nativeImage.createFromBuffer(buf);
+        if (img && !img.isEmpty()) {
+          let size = img.getSize();
+          let modified = false;
+
+          if (size.width > 0 && size.height > 0) {
+            const crop = computeCoverCropRect(size.width, size.height, MAX_COVER_ASPECT_RATIO);
+            if (crop) {
+              img = img.crop(crop);
+              size = img.getSize();
+              modified = true;
+            }
+
+            if (size.width > MAX_COVER_WIDTH || size.height > MAX_COVER_HEIGHT) {
+              const scale = Math.min(MAX_COVER_WIDTH / size.width, MAX_COVER_HEIGHT / size.height);
+              img = img.resize({
+                width: Math.max(1, Math.round(size.width * scale)),
+                height: Math.max(1, Math.round(size.height * scale)),
+                quality: 'best',
+              });
+              size = img.getSize();
+              modified = true;
+            }
+
+            if (ext === '.webp') {
+              const jpegBuf = img.toJPEG(90);
+              return {
+                buffer: jpegBuf,
+                ext: '.jpg',
+                mime: 'image/jpeg',
+                width: size.width,
+                height: size.height,
+              };
+            }
+
+            if (modified) {
+              const outBuf = ext === '.png' ? img.toPNG() : img.toJPEG(90);
+              return {
+                buffer: outBuf,
+                ext: ext === '.png' ? '.png' : '.jpg',
+                mime: ext === '.png' ? 'image/png' : 'image/jpeg',
+                width: size.width,
+                height: size.height,
+              };
+            }
+
+            return {
+              buffer: buf,
+              ext,
+              mime: getMimeTypeForPath(`cover${ext}`),
+              width: size.width,
+              height: size.height,
+            };
+          }
+        }
+      }
+    } catch {
+      // Running outside Electron (e.g. unit tests) — fall through to header dimension parsing
+    }
+  }
+
+  const dims = readImageDimensions(buf, ext) || { width: 800, height: 1200 };
+  return {
+    buffer: buf,
+    ext,
+    mime: getMimeTypeForPath(`cover${ext}`),
+    width: dims.width,
+    height: dims.height,
+  };
+}
+
 export function getMimeTypeForPath(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
   return SUPPORTED_EXTS[ext] || 'image/jpeg';

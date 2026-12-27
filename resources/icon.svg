@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2c5584" />
+      <stop offset="50%" stop-color="#274c77" />
+      <stop offset="100%" stop-color="#204066" />
+    </linearGradient>
+    <path id="squircle" d="M 640.59 100.00 C 722.19 100.00, 763.00 100.00, 799.79 112.14 C 842.87 127.82, 896.18 181.13, 911.86 224.21 C 924.00 261.00, 924.00 301.81, 924.00 383.41 L 924.00 640.59 C 924.00 722.19, 924.00 763.00, 911.86 799.79 C 896.18 842.87, 842.87 896.18, 799.79 911.86 C 763.00 924.00, 722.19 924.00, 640.59 924.00 L 383.41 924.00 C 301.81 924.00, 261.00 924.00, 224.21 911.86 C 181.13 896.18, 127.82 842.87, 112.14 799.79 C 100.00 763.00, 100.00 722.19, 100.00 640.59 L 100.00 383.41 C 100.00 301.81, 100.00 261.00, 112.14 224.21 C 127.82 181.13, 181.13 127.82, 224.21 112.14 C 261.00 100.00, 301.81 100.00, 383.41 100.00 Z" />
+  </defs>
+
+  <use href="#squircle" fill="url(#bgGrad)" />
+  <use href="#squircle" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="3" />
+
+  <text
+    x="509"
+    y="513.5"
+    text-anchor="middle"
+    dominant-baseline="central"
+    fill="#ffffff"
+    font-family="Hiragino Mincho ProN, YuMincho, Noto Serif JP, serif"
+    font-size="475"
+    font-weight="600"
+  >書</text>
+</svg>

@@ -3,6 +3,10 @@ import JSZip from 'jszip';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  computeCoverCropRect,
+  readImageDimensions,
+} from '../src/main/services/coverService';
 import { buildEbook, transformChapterFragment } from '../src/main/services/epubBuilder';
 import { resolveAppPaths, ensureAppDirs, getChapterCachePath } from '../src/main/services/paths';
 import { NovelRecord } from '../src/shared/types';
@@ -208,5 +212,85 @@ describe('epubBuilder', () => {
     expect(ch1).toContain('class="horizontal"');
     expect(ch1).not.toContain('前書き非表示テスト');
     expect(ch1).not.toContain('koboSpan');
+  });
+
+  it('formats KEPUB titlepage cleanly without horizontal overflow and matches actual cover dimensions', async () => {
+    const dir = makeTempDir();
+    const paths = resolveAppPaths(dir);
+    ensureAppDirs(paths);
+
+    // 1x1 PNG cover (actual dimensions 1x1, not 800x1200)
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const coverPath = path.join(paths.coversDir, 'n4242ab.png');
+    fs.writeFileSync(coverPath, Buffer.from(pngBase64, 'base64'));
+
+    const ch1Path = getChapterCachePath(paths, 'n4242ab', 1);
+    fs.mkdirSync(path.dirname(ch1Path), { recursive: true });
+    fs.writeFileSync(
+      ch1Path,
+      `<h1 class="p-novel__title">第1話</h1><div class="js-novel-text"><p>本文テスト。</p></div>`,
+      'utf-8'
+    );
+
+    const novel = createSampleNovel(coverPath);
+    novel.chapters = [{ index: 1, title: '第1話', cached: true }];
+    novel.synopsis =
+      '\n第一段落のあらすじ。\n\n\n第二段落：https://example.com/very-long-unbroken-url-that-must-wrap\n';
+
+    const res = await buildEbook({ novel, paths, format: 'kepub' });
+    const zip = await JSZip.loadAsync(fs.readFileSync(res.outputPath));
+
+    const titlepageXhtml = await zip.file('OEBPS/titlepage.xhtml')!.async('string');
+    const titlepageCss = await zip.file('OEBPS/titlepage.css')!.async('string');
+    const coverXhtml = await zip.file('OEBPS/cover.xhtml')!.async('string');
+    const navXhtml = await zip.file('OEBPS/nav.xhtml')!.async('string');
+
+    // KEPUB pagination wrappers & koboSpan on titlepage and nav
+    expect(titlepageXhtml).toContain('id="book-columns"');
+    expect(titlepageXhtml).toContain('id="book-inner"');
+    expect(titlepageXhtml).toContain('class="koboSpan"');
+    expect(navXhtml).toContain('id="book-columns"');
+
+    // Synopsis split into paragraphs with collapsed blank lines
+    expect(titlepageXhtml).toContain('第一段落のあらすじ。');
+    expect(titlepageXhtml).toContain('<p class="synopsis-spacer"><br /></p>');
+    expect(titlepageXhtml).toContain('https://example.com/very-long-unbroken-url-that-must-wrap');
+
+    // Titlepage CSS avoids body % padding and pre-wrap overflow
+    expect(titlepageCss).toContain('-webkit-writing-mode: horizontal-tb;');
+    expect(titlepageCss).toContain('padding: 0;');
+    expect(titlepageCss).toContain('overflow-wrap: break-word;');
+    expect(titlepageCss).not.toContain('padding: 8% 10%');
+    expect(titlepageCss).not.toContain('white-space: pre-wrap');
+
+    // Cover SVG uses actual image dimensions (1x1) rather than hardcoded 800x1200
+    expect(coverXhtml).toContain('viewBox="0 0 1 1"');
+    expect(coverXhtml).toContain('width="1" height="1"');
+  });
+
+  it('computes vertical crop for overly tall covers and reads image header dimensions', () => {
+    // Standard 2:3 cover needs no crop
+    expect(computeCoverCropRect(800, 1200)).toBeNull();
+    // Square or wide cover needs no crop
+    expect(computeCoverCropRect(1000, 1000)).toBeNull();
+    // Tall 9:16 phone image (1080x1920, ratio 1.78) gets cropped to 1080x1620 (ratio 1.5)
+    const crop = computeCoverCropRect(1080, 1920);
+    expect(crop).not.toBeNull();
+    expect(crop!.width).toBe(1080);
+    expect(crop!.height).toBe(1620);
+    expect(crop!.x).toBe(0);
+    expect(crop!.y).toBe(Math.round((1920 - 1620) * 0.35));
+
+    // PNG header dimension reading
+    const pngBuf = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    expect(readImageDimensions(pngBuf, '.png')).toEqual({ width: 1, height: 1 });
+
+    // SVG viewBox dimension reading
+    const svgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900"></svg>');
+    expect(readImageDimensions(svgBuf, '.svg')).toEqual({ width: 600, height: 900 });
   });
 });
