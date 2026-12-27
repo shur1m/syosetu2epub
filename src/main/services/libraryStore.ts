@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import {
   AppSettings,
+  BookmeterBook,
   CliImportResult,
   CoverPalette,
   NovelBuildOptions,
@@ -421,13 +422,167 @@ export class LibraryStore {
     return { importedCount, skippedCount, importedTitles };
   }
 
-  public exportBackupJson(outputPath: string): void {
+  public exportBackupJson(outputPath: string, bookmeterBooks: BookmeterBook[] = []): void {
+    const portableNovels = this.listNovels().map((novel) => {
+      const { epubPath: _e, kepubPath: _k, coverPath: _c, koboSync: _ks, ...rest } = novel;
+      return {
+        ...rest,
+        cachedChapters: 0,
+        builtChapters: 0,
+        chapters: (novel.chapters || []).map((ch) => ({
+          index: ch.index,
+          title: ch.title,
+          arc: ch.arc,
+          publishedAt: ch.publishedAt,
+          cached: false,
+        })),
+      };
+    });
+
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: 2,
-      settings: this.settings,
-      novels: this.listNovels(),
+      version: 3,
+      includesEpubs: false,
+      novels: portableNovels,
+      bookmeterBooks,
     };
     this.writeJsonAtomic(outputPath, payload);
+  }
+
+  public importBackupJson(inputPath: string): {
+    importedNovels: number;
+    updatedNovels: number;
+    bookmeterBooks: BookmeterBook[];
+  } {
+    if (!fs.existsSync(inputPath)) {
+      throw new Error(`Backup file not found: ${inputPath}`);
+    }
+    let parsed: any;
+    try {
+      parsed = JSON.parse(fs.readFileSync(inputPath, 'utf-8'));
+    } catch {
+      throw new Error('Selected file is not valid JSON.');
+    }
+
+    const rawNovels: any[] = Array.isArray(parsed?.novels)
+      ? parsed.novels
+      : parsed?.novels && typeof parsed.novels === 'object'
+      ? Object.values(parsed.novels)
+      : [];
+
+    const rawBookmeter: BookmeterBook[] = Array.isArray(parsed?.bookmeterBooks)
+      ? parsed.bookmeterBooks.filter((b: any) => b && typeof b.bookId === 'string' && typeof b.title === 'string')
+      : [];
+
+    if (rawNovels.length === 0 && rawBookmeter.length === 0) {
+      throw new Error('No Syosetu novels or Bookmeter books found in this backup file.');
+    }
+
+    let importedNovels = 0;
+    let updatedNovels = 0;
+    const now = new Date().toISOString();
+
+    for (const item of rawNovels) {
+      if (!item || typeof item.seriesCode !== 'string' || !item.seriesCode.trim()) continue;
+      const seriesCode = item.seriesCode.trim().toLowerCase();
+      const existing = this.novels.get(seriesCode);
+
+      if (existing) {
+        // Merge reading status, progress, notes, ratings, tags, shelves while keeping local EPUBs & cached chapters
+        const mergedTags = Array.from(
+          new Set([
+            ...(existing.tags || []),
+            ...(Array.isArray(item.tags) ? item.tags.filter((t: unknown) => typeof t === 'string') : []),
+          ])
+        );
+        const mergedShelves = Array.from(
+          new Set([
+            ...(existing.shelves || []),
+            ...(Array.isArray(item.shelves)
+              ? item.shelves.filter((s: unknown) => typeof s === 'string')
+              : []),
+          ])
+        );
+
+        const patched: NovelRecord = {
+          ...existing,
+          customTitle: item.customTitle ?? existing.customTitle,
+          readingStatus: item.readingStatus || existing.readingStatus,
+          currentChapter:
+            typeof item.currentChapter === 'number' ? item.currentChapter : existing.currentChapter,
+          readingPercent:
+            typeof item.readingPercent === 'number' ? item.readingPercent : existing.readingPercent,
+          rating: typeof item.rating === 'number' ? item.rating : existing.rating,
+          notes: typeof item.notes === 'string' && item.notes.trim() ? item.notes : existing.notes,
+          tags: mergedTags,
+          shelves: mergedShelves,
+          lastReadAt: item.lastReadAt || existing.lastReadAt,
+          updatedAt: now,
+        };
+        this.novels.set(seriesCode, this.reconcileCachedCounts(patched));
+        updatedNovels += 1;
+      } else {
+        const sourceSite = item.sourceSite === 'novel18' ? 'novel18' : 'ncode';
+        const fallbackUrl =
+          sourceSite === 'novel18'
+            ? `https://novel18.syosetu.com/${seriesCode}/`
+            : `https://ncode.syosetu.com/${seriesCode}/`;
+        const chapters = Array.isArray(item.chapters)
+          ? item.chapters
+              .filter((c: any) => c && typeof c.index === 'number')
+              .map((c: any) => ({
+                index: c.index,
+                title: String(c.title || `第${c.index}話`),
+                arc: typeof c.arc === 'string' ? c.arc : undefined,
+                publishedAt: typeof c.publishedAt === 'string' ? c.publishedAt : undefined,
+                cached: false,
+              }))
+          : [];
+
+        const record: NovelRecord = {
+          seriesCode,
+          sourceSite,
+          url: typeof item.url === 'string' && item.url.trim() ? item.url : fallbackUrl,
+          title: String(item.title || seriesCode),
+          customTitle: typeof item.customTitle === 'string' ? item.customTitle : undefined,
+          author: String(item.author || 'Unknown'),
+          synopsis: typeof item.synopsis === 'string' ? item.synopsis : '',
+          tags: Array.isArray(item.tags) ? item.tags.filter((t: unknown) => typeof t === 'string') : [],
+          shelves: Array.isArray(item.shelves)
+            ? item.shelves.filter((s: unknown) => typeof s === 'string')
+            : [],
+          publicationStatus: item.publicationStatus || 'unknown',
+          isShortStory: Boolean(item.isShortStory),
+          totalRemoteChapters:
+            typeof item.totalRemoteChapters === 'number' ? item.totalRemoteChapters : chapters.length,
+          cachedChapters: 0,
+          builtChapters: 0,
+          chapters,
+          readingStatus: item.readingStatus || 'wish',
+          currentChapter: typeof item.currentChapter === 'number' ? item.currentChapter : 0,
+          readingPercent: typeof item.readingPercent === 'number' ? item.readingPercent : 0,
+          rating: typeof item.rating === 'number' ? item.rating : undefined,
+          notes: typeof item.notes === 'string' ? item.notes : '',
+          coverPalette: item.coverPalette || pickDeterministicPalette(seriesCode),
+          buildOptions: {
+            ...createDefaultBuildOptions(this.settings),
+            ...(item.buildOptions && typeof item.buildOptions === 'object' ? item.buildOptions : {}),
+          },
+          addedAt: typeof item.addedAt === 'string' ? item.addedAt : now,
+          lastCheckedAt: typeof item.lastCheckedAt === 'string' ? item.lastCheckedAt : undefined,
+          lastReadAt: typeof item.lastReadAt === 'string' ? item.lastReadAt : undefined,
+          updatedAt: now,
+        };
+
+        this.novels.set(seriesCode, this.reconcileCachedCounts(record));
+        importedNovels += 1;
+      }
+    }
+
+    if (importedNovels > 0 || updatedNovels > 0) {
+      this.persistLibrary();
+    }
+
+    return { importedNovels, updatedNovels, bookmeterBooks: rawBookmeter };
   }
 }

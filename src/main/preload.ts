@@ -96,6 +96,7 @@ const api: DesktopAPI = {
   pickFolder: (title?: string) => ipcRenderer.invoke('dialog:pickFolder', title),
   importLegacyCliLibrary: (folderPath?: string) => ipcRenderer.invoke('library:importCli', folderPath),
   exportLibraryBackup: () => ipcRenderer.invoke('library:exportBackup'),
+  importLibraryBackup: (filePath?: string) => ipcRenderer.invoke('library:importBackup', filePath),
   getAppInfo: () => ipcRenderer.invoke('app:info'),
 
   // Events

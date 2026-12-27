@@ -627,16 +627,57 @@ function registerIpcHandlers(): void {
     return result;
   });
   ipcMain.handle('library:exportBackup', async () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
     const saveRes = await dialog.showSaveDialog(mainWindow!, {
-      title: 'Export Library Backup JSON',
-      defaultPath: path.join(app.getPath('documents'), `syosetu2epub-backup-${Date.now()}.json`),
+      title: 'Export Reading List Backup (JSON)',
+      defaultPath: path.join(app.getPath('documents'), `syosetu2epub-library-${dateStamp}.json`),
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
     if (saveRes.canceled || !saveRes.filePath) {
       return { outputPath: null };
     }
-    store.exportBackupJson(saveRes.filePath);
+    store.exportBackupJson(saveRes.filePath, bookmeterService.listBooks());
     return { outputPath: saveRes.filePath };
+  });
+  ipcMain.handle('library:importBackup', async (_e, filePath?: string) => {
+    let targetPath = filePath;
+    if (!targetPath) {
+      const picked = await dialog.showOpenDialog(mainWindow!, {
+        title: 'Import Reading List Backup (JSON)',
+        properties: ['openFile'],
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return {
+          canceled: true,
+          importedNovels: 0,
+          updatedNovels: 0,
+          importedBookmeter: 0,
+          updatedBookmeter: 0,
+        };
+      }
+      targetPath = picked.filePaths[0];
+    }
+
+    const novelRes = store.importBackupJson(targetPath);
+    const bmRes =
+      novelRes.bookmeterBooks.length > 0
+        ? bookmeterService.importBooks(novelRes.bookmeterBooks)
+        : { imported: 0, updated: 0 };
+
+    if (novelRes.importedNovels > 0 || novelRes.updatedNovels > 0) {
+      notifyLibraryChanged();
+    }
+    if (bmRes.imported > 0 || bmRes.updated > 0) {
+      notifyBookmeterChanged();
+    }
+
+    return {
+      importedNovels: novelRes.importedNovels,
+      updatedNovels: novelRes.updatedNovels,
+      importedBookmeter: bmRes.imported,
+      updatedBookmeter: bmRes.updated,
+    };
   });
   ipcMain.handle('app:info', () => ({
     version: app.getVersion(),

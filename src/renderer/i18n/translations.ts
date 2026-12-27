@@ -364,7 +364,10 @@ const en = {
   'settings.bookmeterOpenManager': 'Open Bookmeter Account & Sync Manager',
   'settings.migrationSection': 'Migration & Backup',
   'settings.importCli': 'Import Legacy CLI Library (novels.json + cache)',
-  'settings.exportBackup': 'Export Library Backup JSON',
+  'settings.exportBackup': 'Export Reading List (JSON)',
+  'settings.importBackup': 'Import Reading List (JSON)',
+  'settings.backupHint':
+    'Saves and restores your reading / read / stacked / wish books, progress, ratings, and notes as a lightweight JSON file. EPUB files are not included.',
   'settings.saveSettings': 'Save Settings',
 
   // Discover & Recommendations Page
@@ -461,7 +464,10 @@ const en = {
   'toast.markedRead': 'Marked read through Chapter {chapter}',
   'toast.cliImported': 'Imported {count} novel(s) from CLI',
   'toast.cliAllImported': 'All CLI novels are already in your library',
-  'toast.backupExported': 'Library backup exported',
+  'toast.backupExported': 'Reading list exported',
+  'toast.backupImported': 'Reading list imported',
+  'toast.backupImportDetail': '{novels} Syosetu · {bookmeter} Bookmeter book(s) imported/updated',
+  'toast.backupImportFailed': 'Import failed',
   'toast.bmSynced': 'Synced {count} Bookmeter book(s)',
   'toast.bmSyncFailed': 'Bookmeter sync failed',
   'toast.bmSignedIn': 'Signed in to Bookmeter',
@@ -773,7 +779,10 @@ const ja: Record<TranslationKey, string> = {
   'settings.bookmeterOpenManager': '読書メーターアカウント・同期設定を開く',
   'settings.migrationSection': '移行・バックアップ',
   'settings.importCli': '旧CLIライブラリを取込（novels.json＋キャッシュ）',
-  'settings.exportBackup': 'ライブラリをJSONでバックアップ',
+  'settings.exportBackup': '読書リストを書き出し (JSON)',
+  'settings.importBackup': '読書リストを読み込み (JSON)',
+  'settings.backupHint':
+    '読書中・読了・積読・読みたい本や進捗・メモ・評価を軽量なJSONファイルで保存・復元します（EPUBファイルは含まれません）。',
   'settings.saveSettings': '設定を保存',
 
   // Discover & Recommendations Page
@@ -870,7 +879,10 @@ const ja: Record<TranslationKey, string> = {
   'toast.markedRead': '第{chapter}話まで読了にしました',
   'toast.cliImported': 'CLIから{count}作品をインポートしました',
   'toast.cliAllImported': 'CLIの作品はすべて登録済みです',
-  'toast.backupExported': 'バックアップを書き出しました',
+  'toast.backupExported': '読書リストを書き出しました',
+  'toast.backupImported': '読書リストを読み込みました',
+  'toast.backupImportDetail': 'なろう{novels}作品・読書メーター{bookmeter}冊を反映しました',
+  'toast.backupImportFailed': '読み込みに失敗しました',
   'toast.bmSynced': '読書メーターから{count}冊を同期しました',
   'toast.bmSyncFailed': '読書メーターの同期に失敗しました',
   'toast.bmSignedIn': '読書メーターにログインしました',

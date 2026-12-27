@@ -1099,7 +1099,13 @@ function createBrowserPreviewApi(): DesktopAPI {
       skippedCount: 0,
       importedTitles: [],
     }),
-    exportLibraryBackup: async () => ({ outputPath: '/Documents/syosetu2epub-backup.json' }),
+    exportLibraryBackup: async () => ({ outputPath: '/Documents/syosetu2epub-library.json' }),
+    importLibraryBackup: async () => ({
+      importedNovels: 0,
+      updatedNovels: 0,
+      importedBookmeter: 0,
+      updatedBookmeter: 0,
+    }),
     getAppInfo: async () => ({ version: '2.0.0', platform: 'darwin', isElectron: false }),
     onDownloadProgress: (cb) => {
       progressListeners.add(cb);

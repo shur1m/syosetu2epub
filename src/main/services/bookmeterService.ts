@@ -863,4 +863,57 @@ export class BookmeterService {
       this.persist();
     }
   }
+
+  public importBooks(books: BookmeterBook[]): { imported: number; updated: number } {
+    let imported = 0;
+    let updated = 0;
+    const now = new Date().toISOString();
+    const validShelves = new Set<BookmeterShelf>(['read', 'reading', 'stacked', 'wish']);
+
+    for (const item of books) {
+      if (!item || typeof item.bookId !== 'string' || !item.bookId.trim() || !item.title) continue;
+      const bookId = item.bookId.trim();
+      const shelf: BookmeterShelf = validShelves.has(item.shelf) ? item.shelf : 'wish';
+      const existing = this.state.books[bookId];
+      if (existing) {
+        this.state.books[bookId] = {
+          ...existing,
+          title: item.title || existing.title,
+          author: item.author || existing.author,
+          coverUrl: item.coverUrl || existing.coverUrl,
+          pageCount: item.pageCount ?? existing.pageCount,
+          url: item.url || existing.url,
+          shelf,
+          readDate: item.readDate || existing.readDate,
+          review: item.review !== undefined ? item.review : existing.review,
+          registrationsCount: item.registrationsCount ?? existing.registrationsCount,
+          reviewsCount: item.reviewsCount ?? existing.reviewsCount,
+          syncedAt: item.syncedAt || now,
+        };
+        updated += 1;
+      } else {
+        this.state.books[bookId] = {
+          bookId,
+          title: String(item.title),
+          author: String(item.author || '不明'),
+          coverUrl: item.coverUrl,
+          pageCount: item.pageCount,
+          url: item.url || `${BOOKMETER_BASE}/books/${bookId}`,
+          shelf,
+          readDate: item.readDate,
+          review: item.review,
+          registrationsCount: item.registrationsCount,
+          reviewsCount: item.reviewsCount,
+          syncedAt: item.syncedAt || now,
+          pushedToRemote: Boolean(item.pushedToRemote),
+        };
+        imported += 1;
+      }
+    }
+
+    if (imported > 0 || updated > 0) {
+      this.persist();
+    }
+    return { imported, updated };
+  }
 }

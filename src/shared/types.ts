@@ -356,6 +356,14 @@ export interface CliImportResult {
   importedTitles: string[];
 }
 
+export interface LibraryBackupImportResult {
+  canceled?: boolean;
+  importedNovels: number;
+  updatedNovels: number;
+  importedBookmeter: number;
+  updatedBookmeter: number;
+}
+
 export interface DesktopAPI {
   // Library
   getLibrary: () => Promise<NovelRecord[]>;
@@ -422,6 +430,7 @@ export interface DesktopAPI {
   pickFolder: (title?: string) => Promise<string | null>;
   importLegacyCliLibrary: (folderPath?: string) => Promise<CliImportResult>;
   exportLibraryBackup: () => Promise<{ outputPath: string | null }>;
+  importLibraryBackup: (filePath?: string) => Promise<LibraryBackupImportResult>;
   getAppInfo: () => Promise<{ version: string; platform: string; isElectron: boolean }>;
 
   // Events

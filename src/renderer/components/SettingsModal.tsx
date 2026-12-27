@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, FolderInput, FolderOpen, Save, X } from 'lucide-react';
+import { Download, FolderInput, FolderOpen, Save, Upload, X } from 'lucide-react';
 import {
   AppLanguage,
   AppSettings,
@@ -18,6 +18,7 @@ interface SettingsModalProps {
   onPickFolder: (title: string) => Promise<string | null>;
   onImportCliLibrary: () => Promise<void>;
   onExportBackup: () => Promise<void>;
+  onImportBackup: () => Promise<void>;
   onOpenBookmeter?: () => void;
 }
 
@@ -28,6 +29,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onPickFolder,
   onImportCliLibrary,
   onExportBackup,
+  onImportBackup,
   onOpenBookmeter,
 }) => {
   const { t } = useI18n();
@@ -336,15 +338,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="section-card">
             <div className="section-card-title">{t('settings.migrationSection')}</div>
             <div className="row-gap" style={{ flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-sm" onClick={onImportCliLibrary}>
-                <FolderInput size={14} />
-                {t('settings.importCli')}
-              </button>
               <button type="button" className="btn btn-sm" onClick={onExportBackup}>
                 <Download size={14} />
                 {t('settings.exportBackup')}
               </button>
+              <button type="button" className="btn btn-sm" onClick={onImportBackup}>
+                <Upload size={14} />
+                {t('settings.importBackup')}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={onImportCliLibrary}>
+                <FolderInput size={14} />
+                {t('settings.importCli')}
+              </button>
             </div>
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              {t('settings.backupHint')}
+            </span>
           </div>
         </div>
 

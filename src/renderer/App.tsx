@@ -1015,6 +1015,27 @@ export const App: React.FC = () => {
                 pushToast('success', t('toast.backupExported'), res.outputPath);
               }
             }}
+            onImportBackup={async () => {
+              try {
+                const res = await api.importLibraryBackup();
+                if (res.canceled) return;
+                await refreshLibrary();
+                await refreshBookmeter();
+                const novelsTotal = res.importedNovels + res.updatedNovels;
+                const bmTotal = res.importedBookmeter + res.updatedBookmeter;
+                pushToast(
+                  'success',
+                  t('toast.backupImported'),
+                  t('toast.backupImportDetail', { novels: novelsTotal, bookmeter: bmTotal })
+                );
+              } catch (err) {
+                pushToast(
+                  'error',
+                  t('toast.backupImportFailed'),
+                  err instanceof Error ? err.message : String(err)
+                );
+              }
+            }}
             onOpenBookmeter={() => setShowBookmeterModal(true)}
           />
         )}
