@@ -397,7 +397,9 @@ export interface DesktopAPI {
 
   // Discovery & Recommendations (Syosetu Official API)
   discoverSearch: (query: DiscoverQuery) => Promise<DiscoverSearchResult>;
-  getPersonalizedRecommendations: () => Promise<PersonalizedRecommendationResult>;
+  getPersonalizedRecommendations: (
+    site?: 'ncode' | 'novel18'
+  ) => Promise<PersonalizedRecommendationResult>;
 
   // Bookmeter (読書メーター) — separate from web fictions
   getBookmeterStatus: () => Promise<BookmeterAccountStatus>;

@@ -664,7 +664,7 @@ export const App: React.FC = () => {
                 ownedCodes={ownedCodes}
                 bookmeterShelfById={bookmeterShelfById}
                 onSearch={(q) => api.discoverSearch(q)}
-                onLoadRecommendations={() => api.getPersonalizedRecommendations()}
+                onLoadRecommendations={(site) => api.getPersonalizedRecommendations(site)}
                 onQuickAdd={handleQuickAddFromDiscover}
                 onOpenInLibrary={(code) => {
                   setActiveFilter('all');

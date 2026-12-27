@@ -46,7 +46,7 @@ interface DiscoverPageProps {
   ownedCodes: Set<string>;
   bookmeterShelfById: Map<string, BookmeterShelf>;
   onSearch: (query: DiscoverQuery) => Promise<DiscoverSearchResult>;
-  onLoadRecommendations: () => Promise<PersonalizedRecommendationResult>;
+  onLoadRecommendations: (site?: 'ncode' | 'novel18') => Promise<PersonalizedRecommendationResult>;
   onQuickAdd: (item: DiscoverNovelItem, mode: 'metadata_only' | 'all') => Promise<void>;
   onOpenInLibrary: (seriesCode: string) => void;
   onSearchBookmeter: (keyword: string, page?: number) => Promise<BookmeterSearchResult>;
@@ -89,6 +89,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
   const [activeTab, setActiveTab] = useState<DiscoverTab>('syosetu');
 
   // Personalized Syosetu recommendations state
+  const [recSite, setRecSite] = useState<'ncode' | 'novel18'>('ncode');
   const [recs, setRecs] = useState<PersonalizedRecommendationResult | null>(null);
   const [loadingRecs, setLoadingRecs] = useState(false);
 
@@ -122,17 +123,21 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
   const [bmError, setBmError] = useState<string | null>(null);
   const [busyBmBooks, setBusyBmBooks] = useState<Set<string>>(new Set());
 
-  const loadRecs = useCallback(async () => {
-    setLoadingRecs(true);
-    try {
-      const data = await onLoadRecommendations();
-      setRecs(data);
-    } catch {
-      // Keep UI usable even if recommendations fail
-    } finally {
-      setLoadingRecs(false);
-    }
-  }, [onLoadRecommendations]);
+  const loadRecs = useCallback(
+    async (targetSite?: 'ncode' | 'novel18') => {
+      const activeSite = targetSite ?? recSite;
+      setLoadingRecs(true);
+      try {
+        const data = await onLoadRecommendations(activeSite);
+        setRecs(data);
+      } catch {
+        // Keep UI usable even if recommendations fail
+      } finally {
+        setLoadingRecs(false);
+      }
+    },
+    [onLoadRecommendations, recSite]
+  );
 
   const loadBmRecs = useCallback(async () => {
     setLoadingBmRecs(true);
@@ -713,7 +718,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
         <>
           {/* Personalized For You Recommendations */}
           <section className="discover-filter-card">
-        <div className="row-between">
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div>
             <div style={{ fontWeight: 700, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
               <Sparkles size={16} color="var(--accent-ochre)" />
@@ -725,18 +730,46 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
                 : t('discover.forYouFallback')}
             </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-xs"
-            disabled={loadingRecs}
-            onClick={loadRecs}
-          >
-            <RefreshCw size={12} className={loadingRecs ? 'spin' : ''} />
-            {t('discover.refreshRecs')}
-          </button>
+          <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+            <div className="segmented">
+              <button
+                type="button"
+                id="discover-rec-site-ncode"
+                className={recSite === 'ncode' ? 'active' : ''}
+                disabled={loadingRecs}
+                onClick={() => {
+                  setRecSite('ncode');
+                  loadRecs('ncode');
+                }}
+              >
+                {t('discover.siteGeneral')}
+              </button>
+              <button
+                type="button"
+                id="discover-rec-site-novel18"
+                className={recSite === 'novel18' ? 'active' : ''}
+                disabled={loadingRecs}
+                onClick={() => {
+                  setRecSite('novel18');
+                  loadRecs('novel18');
+                }}
+              >
+                {t('discover.siteR18')}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-xs"
+              disabled={loadingRecs}
+              onClick={() => loadRecs(recSite)}
+            >
+              <RefreshCw size={12} className={loadingRecs ? 'spin' : ''} />
+              {t('discover.refreshRecs')}
+            </button>
+          </div>
         </div>
 
-        {loadingRecs && !recs ? (
+        {loadingRecs ? (
           <div className="row-gap muted" style={{ padding: '12px 0' }}>
             <Loader2 size={15} className="spin" />
             <span>{t('discover.loading')}</span>

@@ -782,12 +782,16 @@ function createBrowserPreviewApi(): DesktopAPI {
         items: list,
       };
     },
-    getPersonalizedRecommendations: async () => {
+    getPersonalizedRecommendations: async (site = 'ncode') => {
       const owned = new Set(novels.map((n) => n.seriesCode));
-      const base = await createBrowserPreviewApi().discoverSearch({ order: 'weeklypoint', limit: 20 });
+      const base = await createBrowserPreviewApi().discoverSearch({
+        site,
+        order: 'weeklypoint',
+        limit: 20,
+      });
       return {
         basedOnTags: ['ファンタジー', '異世界転生', 'VRMMO'],
-        basedOnGenres: [201, 401],
+        basedOnGenres: site === 'novel18' ? [] : [201, 401],
         items: base.items.filter((i) => !owned.has(i.seriesCode)).slice(0, 6),
       };
     },

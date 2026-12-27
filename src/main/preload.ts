@@ -64,7 +64,8 @@ const api: DesktopAPI = {
 
   // Discovery & Recommendations
   discoverSearch: (query: DiscoverQuery) => ipcRenderer.invoke('discover:search', query),
-  getPersonalizedRecommendations: () => ipcRenderer.invoke('discover:recommendations'),
+  getPersonalizedRecommendations: (site?: 'ncode' | 'novel18') =>
+    ipcRenderer.invoke('discover:recommendations', site),
 
   // Bookmeter
   getBookmeterStatus: () => ipcRenderer.invoke('bookmeter:status'),

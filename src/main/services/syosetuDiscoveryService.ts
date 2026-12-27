@@ -223,17 +223,24 @@ export class SyosetuDiscoveryService {
     };
   }
 
-  public async getPersonalizedRecommendations(): Promise<PersonalizedRecommendationResult> {
+  public async getPersonalizedRecommendations(
+    site: 'ncode' | 'novel18' = 'ncode'
+  ): Promise<PersonalizedRecommendationResult> {
+    const targetSite: 'ncode' | 'novel18' = site === 'novel18' ? 'novel18' : 'ncode';
     const library = this.store.listNovels();
     const ownedCodes = new Set(library.map((n) => n.seriesCode.toLowerCase()));
+
+    // Prefer novels matching the requested site when inferring taste; fall back to full library if none
+    const siteLibrary = library.filter((n) => n.sourceSite === targetSite);
+    const tasteSource = siteLibrary.length > 0 ? siteLibrary : library;
 
     // Score tags and inferred genres from user's favorite / active / completed books
     const tagWeights = new Map<string, number>();
     const genreWeights = new Map<number, number>();
 
-    const ignoredGenericTags = new Set(['完結', '書籍化', 'R15', '残酷な描写あり']);
+    const ignoredGenericTags = new Set(['完結', '書籍化', 'R15', 'R18', '残酷な描写あり']);
 
-    for (const novel of library) {
+    for (const novel of tasteSource) {
       if (novel.readingStatus === 'dropped') continue;
       let weight = 1;
       if (novel.rating && novel.rating >= 4) weight += novel.rating - 2;
@@ -244,9 +251,11 @@ export class SyosetuDiscoveryService {
         const cleaned = tag.trim();
         if (!cleaned || ignoredGenericTags.has(cleaned)) continue;
         tagWeights.set(cleaned, (tagWeights.get(cleaned) || 0) + weight);
-        for (const hint of TAG_TO_GENRE_HINTS) {
-          if (hint.match.test(cleaned)) {
-            genreWeights.set(hint.genre, (genreWeights.get(hint.genre) || 0) + weight);
+        if (targetSite === 'ncode') {
+          for (const hint of TAG_TO_GENRE_HINTS) {
+            if (hint.match.test(cleaned)) {
+              genreWeights.set(hint.genre, (genreWeights.get(hint.genre) || 0) + weight);
+            }
           }
         }
       }
@@ -257,19 +266,23 @@ export class SyosetuDiscoveryService {
       .slice(0, 3)
       .map(([tag]) => tag);
 
-    const basedOnGenres = Array.from(genreWeights.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 2)
-      .map(([g]) => g);
+    const basedOnGenres =
+      targetSite === 'ncode'
+        ? Array.from(genreWeights.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 2)
+            .map(([g]) => g)
+        : [];
 
     // Query API tailored to user taste (or popular monthly picks if library is fresh)
     let candidates: DiscoverNovelItem[] = [];
     if (basedOnGenres.length > 0 || basedOnTags.length > 0) {
+      const useTagQuery = targetSite === 'novel18' || basedOnGenres.length === 0;
       const res = await this.search({
-        site: 'ncode',
-        genres: basedOnGenres.length > 0 ? basedOnGenres : undefined,
-        word: basedOnGenres.length === 0 && basedOnTags.length > 0 ? basedOnTags[0] : undefined,
-        tagsOnly: basedOnGenres.length === 0 && basedOnTags.length > 0,
+        site: targetSite,
+        genres: targetSite === 'ncode' && basedOnGenres.length > 0 ? basedOnGenres : undefined,
+        word: useTagQuery && basedOnTags.length > 0 ? basedOnTags[0] : undefined,
+        tagsOnly: useTagQuery && basedOnTags.length > 0,
         order: 'monthlypoint',
         limit: 20,
       });
@@ -279,7 +292,7 @@ export class SyosetuDiscoveryService {
     // Fallback to top weekly rankings if tailored query had too few unread items
     if (candidates.length < 6) {
       const fallback = await this.search({
-        site: 'ncode',
+        site: targetSite,
         order: 'weeklypoint',
         limit: 16,
       });

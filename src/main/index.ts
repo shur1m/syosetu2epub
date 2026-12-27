@@ -800,8 +800,8 @@ function registerIpcHandlers(): void {
 
   // Discovery & Recommendations
   ipcMain.handle('discover:search', (_e, query: DiscoverQuery) => discoveryService.search(query));
-  ipcMain.handle('discover:recommendations', () =>
-    discoveryService.getPersonalizedRecommendations()
+  ipcMain.handle('discover:recommendations', (_e, site?: 'ncode' | 'novel18') =>
+    discoveryService.getPersonalizedRecommendations(site)
   );
 
   // Bookmeter (読書メーター)
