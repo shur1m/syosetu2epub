@@ -744,6 +744,7 @@ export class BookmeterService {
     const cookie = await this.getCookieHeader(explicitCookie);
 
     let syncedToRemote = false;
+    let requiresSignIn = false;
     let message = 'Saved to local Bookmeter shelf.';
 
     // Attempt two-way push to bookmeter.com if signed in with session cookies
@@ -753,7 +754,10 @@ export class BookmeterService {
           headers: this.buildHeaders(cookie),
           redirect: 'follow',
         });
-        if (pageRes.ok) {
+        if (pageRes.status === 401 || pageRes.status === 403 || pageRes.url?.includes('/login')) {
+          requiresSignIn = true;
+          message = 'Saved locally (Bookmeter session expired — please sign in again).';
+        } else if (pageRes.ok) {
           const html = await pageRes.text();
           const $ = cheerio.load(html);
           const csrfToken =
@@ -768,7 +772,15 @@ export class BookmeterService {
               body.set('read_book[content]', review);
             }
 
-            const pushRes = await this.fetchImpl(`${BOOKMETER_BASE}/books/${book.bookId}/${shelf}`, {
+            // Prefer the exact form action from the book page if present
+            const formAction = $(`form[action*="/${shelf}"]`).first().attr('action');
+            const pushUrl = formAction
+              ? formAction.startsWith('http')
+                ? formAction
+                : `${BOOKMETER_BASE}${formAction.startsWith('/') ? '' : '/'}${formAction}`
+              : `${BOOKMETER_BASE}/books/${book.bookId}/${shelf}`;
+
+            const pushRes = await this.fetchImpl(pushUrl, {
               method: 'POST',
               headers: {
                 ...this.buildHeaders(cookie, 'application/json, text/html, */*'),
@@ -781,13 +793,32 @@ export class BookmeterService {
               redirect: 'manual',
             });
 
-            if (pushRes.ok || (pushRes.status >= 300 && pushRes.status < 400)) {
+            const redirectLocation = pushRes.headers.get('location') || '';
+            const redirectedToLogin =
+              pushRes.status >= 300 &&
+              pushRes.status < 400 &&
+              redirectLocation.includes('/login');
+
+            if (
+              !redirectedToLogin &&
+              (pushRes.ok || (pushRes.status >= 300 && pushRes.status < 400))
+            ) {
               syncedToRemote = true;
               message = 'Synced to your Bookmeter account.';
             } else {
-              message = `Saved locally (Bookmeter returned HTTP ${pushRes.status}; you may need to re-sign in).`;
+              if (
+                redirectedToLogin ||
+                pushRes.status === 401 ||
+                pushRes.status === 403 ||
+                pushRes.status === 404 ||
+                pushRes.status === 422
+              ) {
+                requiresSignIn = true;
+              }
+              message = `Saved locally (Bookmeter returned HTTP ${pushRes.status}; please sign in again).`;
             }
           } else {
+            requiresSignIn = true;
             message = 'Saved locally (Bookmeter session expired — sign in again to push updates).';
           }
         }
@@ -795,6 +826,7 @@ export class BookmeterService {
         message = `Saved locally (could not reach Bookmeter: ${err instanceof Error ? err.message : String(err)}).`;
       }
     } else {
+      requiresSignIn = true;
       message = 'Saved locally. Sign in to Bookmeter to push changes to bookmeter.com.';
     }
 
@@ -820,6 +852,7 @@ export class BookmeterService {
     return {
       book: updatedBook,
       syncedToRemote,
+      requiresSignIn,
       message,
     };
   }

@@ -471,9 +471,22 @@ export const App: React.FC = () => {
     review?: string
   ) => {
     try {
-      const res = await api.setBookmeterBookShelf(book, shelf, review);
+      let res = await api.setBookmeterBookShelf(book, shelf, review);
       await refreshBookmeter();
-      pushToast('success', t('toast.bmShelfUpdated'), res.message);
+
+      if (res.requiresSignIn) {
+        pushToast('info', t('toast.bmSignInRequired'));
+        const status = await api.signInBookmeter();
+        setBookmeterStatus(status);
+        const cfg = await api.getSettings();
+        setSettings(cfg);
+        if (status.isSignedIn) {
+          res = await api.setBookmeterBookShelf(book, shelf, review);
+          await refreshBookmeter();
+        }
+      }
+
+      pushToast(res.syncedToRemote ? 'success' : 'info', t('toast.bmShelfUpdated'), res.message);
     } catch (err) {
       pushToast('error', t('toast.bmSyncFailed'), err instanceof Error ? err.message : String(err));
     }

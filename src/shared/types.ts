@@ -73,6 +73,7 @@ export interface BookmeterSyncResult {
 export interface BookmeterPushResult {
   book: BookmeterBook;
   syncedToRemote: boolean;
+  requiresSignIn?: boolean;
   message: string;
 }
 

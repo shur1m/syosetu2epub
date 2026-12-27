@@ -261,12 +261,13 @@ describe('BookmeterService', () => {
       cookieProvider: async () => '_bookmeter_session=validtoken',
     });
 
-    // Unsigned -> local only
+    // Unsigned -> local only & requiresSignIn
     const localRes = await service.setBookShelf(
       { bookId: '999', title: 'ローカル本', author: '作者', url: 'https://bookmeter.com/books/999' },
       'wish'
     );
     expect(localRes.syncedToRemote).toBe(false);
+    expect(localRes.requiresSignIn).toBe(true);
     expect(postedBodies).toHaveLength(0);
 
     // Signed in -> two-way CSRF push
@@ -277,9 +278,34 @@ describe('BookmeterService', () => {
       '素晴らしい一冊でした'
     );
     expect(remoteRes.syncedToRemote).toBe(true);
+    expect(remoteRes.requiresSignIn).toBe(false);
     expect(postedBodies).toHaveLength(1);
     expect(postedBodies[0].url).toBe('https://bookmeter.com/books/999/read');
     expect(postedBodies[0].body).toContain('authenticity_token=csrf-secret-xyz');
+  });
+
+  it('sets requiresSignIn=true when Bookmeter returns HTTP 404 on shelf push', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return createMockResponse('Not Found', { status: 404, contentType: 'text/plain' });
+      }
+      return createMockResponse(
+        '<html><head><meta name="csrf-token" content="csrf-token-404" /></head><body></body></html>'
+      );
+    });
+
+    const service = new BookmeterService(store, {
+      fetchImpl: fetchMock as any,
+      cookieProvider: async () => '_bookmeter_session=stale',
+    });
+    service.setSessionAccount({ userId: '555', isSignedIn: true });
+
+    const res = await service.setBookShelf(
+      { bookId: '777', title: '期限切れの本', author: '作者', url: 'https://bookmeter.com/books/777' },
+      'read'
+    );
+    expect(res.syncedToRemote).toBe(false);
+    expect(res.requiresSignIn).toBe(true);
   });
 
   it('fetches ALL read books when Bookmeter clamps page size to 20 and total exceeds 500, retrying transient 503s', async () => {
